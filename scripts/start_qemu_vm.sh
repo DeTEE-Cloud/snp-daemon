@@ -6,9 +6,8 @@
 }
 source "/etc/detee/daemon/vms/$VM_UUID"
 
-mandatory_vars=("IF_DEVICE" "IF_NAME" "IF_TYPE" "KERNEL" \
-  "INITRD" "PARAMS" "CPU_TYPE" "VCPUS" "MEMORY" \
-  "MAX_MEMORY" "DISK" "DISK_SIZE")
+mandatory_vars=("KERNEL" "INITRD" "PARAMS" "CPU_TYPE" \
+  "VCPUS" "MEMORY" "MAX_MEMORY" "DISK" "DISK_SIZE")
 for var in "${mandatory_vars[@]}"; do
   if [ -z "${!var}" ]; then
     echo "Environment variable $var is not set."
@@ -16,28 +15,39 @@ for var in "${mandatory_vars[@]}"; do
   fi
 done
 
-if [[ "$IF_TYPE" == "macvtap" || "$IF_TYPE" == "ipvtap" ]]; then
-  ip link add link $IF_DEVICE name $IF_NAME type $IF_TYPE mode bridge
-  ip link set $IF_NAME up
-  ip link set $IF_NAME promisc on
-  vtap_index="$(cat /sys/class/net/${IF_NAME}/ifindex)"
-  vtap_addr="$(cat /sys/class/net/${IF_NAME}/address)"
-  qemu_device_params="-netdev tap,id=hostnet1,fd=3 3<>/dev/tap${macvtap_index}"
-  qemu_device_params+=" -device virtio-net-pci,netdev=hostnet1,mac=${macvtap_addr},romfile="
-fi
+interfaces=$(env | grep -oE '^NETWORK_INTERFACE_[0-9]*')
+nat_configured="false"
+while read -r interface; do
 
-if [[ "$IF_TYPE" == "NAT" ]]; then 
-  ports=""
-  for port_pair in "$NAT_PORT_FW"; do
-    host_port="$( echo $port_pair | cut -d ':' -f1 )"
-    guest_port="$( echo $port_pair | cut -d ':' -f2 )"
-    ports+=",hostfwd=tcp::${host_port}-:${guest_port}"
-  done
-  qemu_device_params="-netdev user,id=vmnic${ports}"
-  qemu_device_params+=" -device virtio-net-pci,netdev=vmnic,romfile="
-fi
+  interface_type="$( echo ${!interface} | cut -d '_' -f1 )"
 
-# TODO: also handle bridge device (when IPs are public, but the host is the gateway)
+  if [[ "$interface_type" == "macvtap" || "$interface_type" == "ipvtap" ]]; then
+    interface_device="$( echo ${!interface} | cut -d '_' -f2 )"
+    interface_name="$( echo ${!interface} | cut -d '_' -f3 )"
+    ip link add link $interface_device name $interface_name type $interface_type mode bridge
+    ip link set $interface_name up
+    ip link set $interface_name promisc on
+    vtap_index="$(cat /sys/class/net/${interface_name}/ifindex)"
+    vtap_addr="$(cat /sys/class/net/${interface_name}/address)"
+    qemu_device_params="-netdev tap,id=hostnet1,fd=3 3<>/dev/tap${macvtap_index}"
+    qemu_device_params+=" -device virtio-net-pci,netdev=hostnet1,mac=${macvtap_addr},romfile="
+  fi
+
+  if [[ "$interface_type" == "NAT" && "$nat_configured" == "false" ]]; then 
+    ports=""
+    nat_configured="true"
+    for port_pair in "$NAT_PORT_FW"; do
+      host_port="$( echo $port_pair | cut -d ':' -f1 )"
+      guest_port="$( echo $port_pair | cut -d ':' -f2 )"
+      ports+=",hostfwd=tcp::${host_port}-:${guest_port}"
+    done
+    qemu_device_params="-netdev user,id=vmnic${ports}"
+    qemu_device_params+=" -device virtio-net-pci,netdev=vmnic,romfile="
+  fi
+
+  # TODO: also handle bridge device (when IPs are public, but the host is the gateway)
+
+done <<< "$( echo "$interfaces" )"
 
 vm_disk="/root/dtrfs/arch-1-ghe0.qcow2"
 
@@ -46,7 +56,7 @@ vm_disk="/root/dtrfs/arch-1-ghe0.qcow2"
 qemu-system-x86_64 $qemu_device_params \
     -enable-kvm -cpu $CPU_TYPE -vga none \
     -machine q35,confidential-guest-support=sev0,memory-backend=ram1 \
-    -smp $VCPUS,maxcpus=255 -m $MEMORY,slots=5,maxmem=$MAX_MEMORY \
+    -smp $VCPUS,maxcpus=$VCPUS -m $MEMORY,slots=5,maxmem=$MAX_MEMORY \
     -no-reboot -bios /usr/share/edk2/ovmf/OVMF.amdsev.fd \
     -drive file=${DISK},if=none,id=disk0,format=qcow2 \
     -device virtio-blk-pci,drive=disk0 \
