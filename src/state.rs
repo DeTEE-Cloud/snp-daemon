@@ -1,18 +1,15 @@
 #![allow(dead_code)]
+use crate::config::Config;
 use crate::constants::*;
 use anyhow::anyhow;
 use anyhow::Result;
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs::remove_file;
 use std::fs::File;
 use std::io::Write;
-use std::ops::Range;
 use std::process::Command;
 
-type VMUUID = String;
-
-pub enum NIC {
+pub enum InterfaceConfig {
     // TODO: instead of QEMU userspace NAT, use iptables kernelspace NAT
     // in case of QEMU-base NAT, device name is not needed
     NAT { device: String },
@@ -22,89 +19,154 @@ pub enum NIC {
     Bridge { device: String },
 }
 
-#[derive(PartialEq)]
-enum IPStatus {
-    Available,
-    Reserved(VMUUID),
-    Blacklisted,
-}
-
-struct IPData {
-    interface: NIC,
-    status: IPStatus,
-}
-
 pub struct StoragePool {
     path: String,
-    max_reservation: u64,
     current_reservation: u64,
     // add mechanic to detect storage tier
     // tier: StorageTier,
 }
 
-pub struct PortPool {
-    port_range: Range<u16>,
-    used_ports: HashSet<u16>,
-}
-
 pub struct Resources {
     // QEMU does not support MHz limiation
-    mac_vcpus_reservation: u64,
-    available_vcpus_reservation: u64,
-    total_memory_reservation: u64,
-    available_memory_reservation: u64,
-    // will be only one StoragePool for now and multiple later
+    reserved_vcpus: usize,
+    reserved_memory: usize,
+    used_ports: HashSet<u16>,
     storage_pools: Vec<StoragePool>,
-    ipv4_pool: HashMap<String, IPData>,
-    ipv6_pool: HashMap<String, IPData>,
+    reserved_ipv4: HashSet<String>,
+    reserved_ipv6: HashSet<String>,
+    reserved_if_names: HashSet<String>,
 }
 
 impl Resources {
-    fn get_available_ipv4(&self) -> usize {
-        self.ipv4_pool
-            .values()
-            .filter(|ip_data| ip_data.status == IPStatus::Available)
-            .count()
+    fn reserve_vm_if(&mut self) -> String {
+        use rand::{distributions::Alphanumeric, Rng};
+        loop {
+            let mut interface_name: String = rand::thread_rng()
+                .sample_iter(&Alphanumeric)
+                .take(9)
+                .map(char::from)
+                .collect();
+            interface_name = "detee".to_string() + &interface_name;
+            if !self.reserved_if_names.contains(&interface_name) {
+                return interface_name;
+            }
+        }
     }
-    fn get_available_ipv6(&self) -> usize {
-        self.ipv6_pool
-            .values()
-            .filter(|ip_data| ip_data.status == IPStatus::Available)
-            .count()
+
+    fn reserve_public_ipv4(&mut self, config: &Config) -> Option<VMNIC> {
+        for nic in config.network_interfaces.iter() {
+            for range in nic.ipv4.iter() {
+                for ip in range.subnet.iter() {
+                    if !range.reserved_addrs.contains(&ip.address())
+                        && !self.reserved_ipv4.contains(&ip.to_string())
+                    {
+                        let if_config = match nic.driver {
+                            crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
+                                name: self.reserve_vm_if(),
+                                device: nic.device.clone(),
+                            },
+                            crate::config::InterfaceType::IPVTAP => InterfaceConfig::IPVTAP {
+                                name: self.reserve_vm_if(),
+                                device: nic.device.clone(),
+                            },
+                            crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
+                                device: nic.device.clone(),
+                            },
+                        };
+                        let mut ips = Vec::new();
+                        let mask = range
+                            .subnet
+                            .to_string()
+                            .split('/')
+                            .next()
+                            .unwrap()
+                            .to_string();
+                        ips.push(IPConfig {
+                            address: ip.address().to_string(),
+                            subnet: mask,
+                            gateway: range.gateway.to_string(),
+                        });
+                        return Some(VMNIC { if_config, ips });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn reserve_public_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
+        for nic in config.network_interfaces.iter() {
+            for range in nic.ipv6.iter() {
+                for ip in range.subnet.iter() {
+                    if !range.reserved_addrs.contains(&ip.address())
+                        && !self.reserved_ipv6.contains(&ip.to_string())
+                    {
+                        let if_config = match nic.driver {
+                            crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
+                                name: self.reserve_vm_if(),
+                                device: nic.device.clone(),
+                            },
+                            crate::config::InterfaceType::IPVTAP => InterfaceConfig::IPVTAP {
+                                name: self.reserve_vm_if(),
+                                device: nic.device.clone(),
+                            },
+                            crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
+                                device: nic.device.clone(),
+                            },
+                        };
+                        let mut ips = Vec::new();
+                        let mask = range
+                            .subnet
+                            .to_string()
+                            .split('/')
+                            .next()
+                            .unwrap()
+                            .to_string();
+                        ips.push(IPConfig {
+                            address: ip.address().to_string(),
+                            subnet: mask,
+                            gateway: range.gateway.to_string(),
+                        });
+                        return Some(VMNIC { if_config, ips });
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
-impl NIC {
+impl InterfaceConfig {
     fn if_type(&self) -> String {
         match self {
-            NIC::IPVTAP { .. } => format!("ipvtap"),
-            NIC::MACVTAP { .. } => format!("macvtap"),
-            NIC::NAT { .. } => format!("nat"),
-            NIC::Bridge { .. } => format!("bridge"),
+            InterfaceConfig::IPVTAP { .. } => format!("ipvtap"),
+            InterfaceConfig::MACVTAP { .. } => format!("macvtap"),
+            InterfaceConfig::NAT { .. } => format!("nat"),
+            InterfaceConfig::Bridge { .. } => format!("bridge"),
         }
     }
 
     fn device_name(&self) -> String {
         match self {
-            NIC::IPVTAP { device, .. } => device.clone(),
-            NIC::MACVTAP { device, .. } => device.clone(),
-            NIC::NAT { device, .. } => device.clone(),
-            NIC::Bridge { device, .. } => device.clone(),
+            InterfaceConfig::IPVTAP { device, .. } => device.clone(),
+            InterfaceConfig::MACVTAP { device, .. } => device.clone(),
+            InterfaceConfig::NAT { device, .. } => device.clone(),
+            InterfaceConfig::Bridge { device, .. } => device.clone(),
         }
     }
 
     fn vtap_name(&self) -> Option<String> {
         match self {
-            NIC::IPVTAP { name, .. } => Some(name.clone()),
-            NIC::MACVTAP { name, .. } => Some(name.clone()),
-            NIC::NAT { .. } | NIC::Bridge { .. } => None,
+            InterfaceConfig::IPVTAP { name, .. } => Some(name.clone()),
+            InterfaceConfig::MACVTAP { name, .. } => Some(name.clone()),
+            InterfaceConfig::NAT { .. } | InterfaceConfig::Bridge { .. } => None,
         }
     }
 
     fn is_vtap(&self) -> bool {
         match self {
-            NIC::IPVTAP { .. } | NIC::MACVTAP { .. } => true,
-            NIC::NAT { .. } | NIC::Bridge { .. } => false,
+            InterfaceConfig::IPVTAP { .. } | InterfaceConfig::MACVTAP { .. } => true,
+            InterfaceConfig::NAT { .. } | InterfaceConfig::Bridge { .. } => false,
         }
     }
 }
@@ -114,42 +176,152 @@ struct IPConfig {
     // requires short format (example: 24)
     subnet: String,
     gateway: String,
-    nameserver: String,
-    nic: NIC,
+}
+
+pub struct VMNIC {
+    if_config: InterfaceConfig,
+    ips: Vec<IPConfig>,
 }
 
 pub struct VM {
-    uuid: VMUUID,
+    uuid: String,
     hostname: String,
     admin_key: String,
-    ips: Vec<IPConfig>,
+    fw_ports: Vec<u16>,
+    nics: Vec<VMNIC>,
     // currently hardcoded to EPYC-v4
     // cpu_type: String,
-    vcpus: u32,
+    vcpus: usize,
     // memory in MB
-    memory: u32,
+    memory: usize,
     // disk size in GB
-    disk_size: u32,
+    disk_size: usize,
     kernel_path: String,
+    kernel_sha: String,
     initrd_path: String,
-    ovmf_path: String,
+    initrd_sha: String,
+}
+
+pub struct NewVMRequest {
+    uuid: String,
+    hostname: String,
+    admin_key: String,
+    forwarded_ports: Vec<u16>,
+    public_ipv4: bool,
+    public_ipv6: bool,
+    disk_size: usize,
+    vcpus: usize,
+    memory: usize,
+    kernel_path: String,
+    kernel_sha: String,
+    initrd_path: String,
+    initrd_sha: String,
+}
+
+pub enum VMCreationErrors {
+    NATandIPv4Conflict,
+    TooManyCores,
+    NotEnoughCPU,
+    NotEnoughMemory,
+    NotEnoughStorage,
+    IPv4NotAvailable,
+    IPv6NotAvailable,
 }
 
 impl VM {
+    pub fn new(
+        req: NewVMRequest,
+        config: &Config,
+        res: &mut Resources,
+    ) -> Result<Self, VMCreationErrors> {
+        if req.forwarded_ports.len() > 0 && req.public_ipv4 {
+            return Err(VMCreationErrors::NATandIPv4Conflict);
+        }
+        if config.max_cores_per_vm < req.vcpus {
+            return Err(VMCreationErrors::TooManyCores);
+        }
+        if config.max_vcpu_reservation < res.reserved_vcpus.saturating_add(req.vcpus) {
+            return Err(VMCreationErrors::NotEnoughCPU);
+        }
+        if config.max_mem_reservation < res.reserved_memory.saturating_add(req.memory) {
+            return Err(VMCreationErrors::NotEnoughMemory);
+        }
+        let mut vm_nics = Vec::new();
+        if req.public_ipv4 {
+            match res.reserve_public_ipv4(config) {
+                Some(vmnic) => vm_nics.push(vmnic),
+                None => return Err(VMCreationErrors::IPv4NotAvailable),
+            }
+        }
+        if req.public_ipv6 {
+            match res.reserve_public_ipv4(config) {
+                Some(mut vmnic) => {
+                    if let Some(mut existing_vmnic) = vm_nics.pop() {
+                        if vmnic.if_config.device_name() == existing_vmnic.if_config.device_name() {
+                            vmnic.ips.append(&mut existing_vmnic.ips);
+                            vm_nics.push(vmnic);
+                        } else {
+                            vm_nics.push(existing_vmnic);
+                            vm_nics.push(vmnic);
+                        }
+                    } else {
+                        vm_nics.push(vmnic);
+                    }
+                },
+                None => return Err(VMCreationErrors::IPv4NotAvailable),
+            }
+        }
+
+        Ok(VM {
+            uuid: req.uuid,
+            hostname: req.hostname,
+            admin_key: req.admin_key,
+            nics: vm_nics,
+            vcpus: req.vcpus,
+            memory: req.memory,
+            disk_size: req.disk_size,
+            kernel_sha: req.kernel_sha,
+            initrd_sha: req.initrd_sha,
+            fw_ports: todo!(),
+            kernel_path: todo!(),
+            initrd_path: todo!(),
+        })
+    }
+
+    pub fn deploy(&self) -> Result<()> {
+        self.create_disk()?;
+        self.write_vm_config()?;
+        self.write_systemd_unit_file()?;
+        // TODO: daemon-reload, systemctl enable, systemctl start
+        Ok(())
+    }
+
+    pub fn delete(&self) -> Result<()> {
+        // TODO: systemctl disable, systemctl stop
+        self.delete_disk()?;
+        self.delete_vtap_interfaces()?;
+        self.delete_systemd_unit_file()?;
+        // TODO: systemctl daemon-reload
+        Ok(())
+    }
+
     // For the MVP, the T-Contract offers VM+IP+Disk as a bundle.
     // This means we can enforce the path to the disk.
     // This may change in the future as the VM is allowed to have multiple disks.
     pub fn disk_path(&self) -> String {
         VM_DISK_DIR.to_string() + "/" + &self.uuid + ".qcow2"
     }
+
     pub fn kernel_params(&self) -> String {
         let mut ip_string = String::new();
         let mut i = 0;
-        for ip in self.ips.iter() {
-            ip_string += &format!(
-                "detee_net_eth{}={}_{}_{}_{}",
-                i, ip.address, ip.subnet, ip.gateway, ip.nameserver
-            );
+        for nic in self.nics.iter() {
+            for ip in nic.ips.iter() {
+                ip_string += &format!(
+                    "detee_net_eth{}={}_{}_{}",
+                    i, ip.address, ip.subnet, ip.gateway
+                );
+            }
             i += 1;
         }
         let admin_key = format!("detee_admin={}", self.admin_key);
@@ -157,16 +329,16 @@ impl VM {
         format!("{} {} {}", ip_string, admin_key, hostname)
     }
 
-    pub fn export_vm_env(&self) -> String {
+    pub fn write_vm_config(&self) -> Result<()> {
         let mut vars = String::new();
 
         let mut i = 0;
-        for ip in self.ips.iter() {
+        for nic in self.nics.iter() {
             let mut interface = String::new();
-            interface += &format!("NETWORK_INTERFACE_{}={}", i, ip.nic.if_type());
+            interface += &format!("NETWORK_INTERFACE_{}={}", i, nic.if_config.if_type());
             // device is currently ignored in case of NAT cause we assume QEMU userspace NAT
-            if let Some(vtap_name) = ip.nic.vtap_name() {
-                interface += &format!("_{}_{}", ip.nic.device_name(), vtap_name);
+            if let Some(vtap_name) = nic.if_config.vtap_name() {
+                interface += &format!("_{}_{}", nic.if_config.device_name(), vtap_name);
             }
             vars += &format!("{}\n", interface);
             i += 1;
@@ -182,12 +354,19 @@ impl VM {
         vars += &format!("DISK={}\n", self.disk_path());
         vars += &format!("DISK_SIZE={}GB\n", self.disk_size);
 
-        todo!();
+        let mut file = File::create(VM_CONFIG_DIR.to_string() + "/" + &self.uuid)?;
+        file.write_all(vars.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn delete_vm_config(&self) -> Result<()> {
+        remove_file(VM_CONFIG_DIR.to_string() + "/" + &self.uuid)?;
+        Ok(())
     }
 
     pub fn delete_vtap_interfaces(&self) -> Result<()> {
-        for ip in self.ips.iter() {
-            if let Some(name) = ip.nic.vtap_name() {
+        for nic in self.nics.iter() {
+            if let Some(name) = nic.if_config.vtap_name() {
                 let result = Command::new("ip")
                     .arg("link")
                     .arg("del")
@@ -222,13 +401,13 @@ impl VM {
         contents += &format!("[Install]");
         contents += &format!("WantedBy=multi-user.target");
 
-        let mut file = File::create(VM_CONFIG_DIR.to_string() + "/" + &self.uuid)?;
+        let mut file = File::create("/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
         file.write_all(contents.as_bytes())?;
         Ok(())
     }
 
     pub fn delete_systemd_unit_file(&self) -> Result<()> {
-        remove_file(VM_CONFIG_DIR.to_string() + "/" + &self.uuid)?;
+        remove_file("/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
         Ok(())
     }
 
