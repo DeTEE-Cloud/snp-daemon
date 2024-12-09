@@ -7,8 +7,8 @@ pub struct FinalizedTContract {
     pub alloc: ResourceAllocation,
     pub kernel_uri: String,
     pub kernel_sha: String,
-    pub initrd_uri: String,
-    pub initrd_sha: String,
+    pub dtrfs_uri: String,
+    pub dtrfs_sha: String,
 }
 
 #[derive(Default)]
