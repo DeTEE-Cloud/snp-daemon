@@ -22,3 +22,4 @@ pub struct ResourceAllocation {
     pub public_ipv4: Option<String>,
     pub public_ipv6: Option<String>,
 }
+
