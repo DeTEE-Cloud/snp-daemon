@@ -16,7 +16,7 @@ pub struct ResourceAllocation {
     pub vcpus: usize,
     pub memory: usize,
     pub storage: usize,
-    pub published_ports: Vec<u16>,
+    pub extra_ports: Vec<u16>,
     // storage tier: not part of MVP
     // pub storage_tier: usize,
     pub public_ipv4: Option<String>,
