@@ -1,0 +1,19 @@
+uuid: "246e1357-e98b-76d3-f345-129874650000"
+hostname: "extensive-vm"
+admin_key: "ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEExtendedKeyExample"
+extra_ports:
+  - 80
+  - 443
+  - 3000
+  - 5000
+  - 6000
+public_ipv4: true
+public_ipv6: true
+disk_size: 200
+vcpus: 16
+memory: 65536
+kernel_url: "http://large.com/kernel"
+kernel_sha: "largekernelsha"
+dtrfs_url: "http://large.com/dtrfs"
+dtrfs_sha: "largedtrfssha"
+

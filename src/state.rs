@@ -12,6 +12,7 @@ use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
+use serde::Deserialize;
 
 pub struct Resources {
     // QEMU does not support MHz limiation
@@ -263,6 +264,7 @@ pub struct VM {
     dtrfs_sha: String,
 }
 
+#[derive(Deserialize, Debug)]
 pub struct NewVMRequest {
     uuid: String,
     hostname: String,
@@ -277,6 +279,14 @@ pub struct NewVMRequest {
     kernel_sha: String,
     dtrfs_url: String,
     dtrfs_sha: String,
+}
+
+impl NewVMRequest {
+    pub fn from_file(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let content = std::fs::read_to_string(path)?;
+        let request: NewVMRequest = serde_yaml::from_str(&content)?;
+        Ok(request)
+    }
 }
 
 pub enum VMCreationErrors {

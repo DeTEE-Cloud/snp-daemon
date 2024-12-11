@@ -1,0 +1,14 @@
+uuid: "987e6543-e21b-43d3-c321-654987210000"
+hostname: "minimal-vm"
+admin_key: "ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQAnotherExampleKey"
+extra_ports: []
+public_ipv4: false
+public_ipv6: false
+disk_size: 10
+vcpus: 1
+memory: 2048
+kernel_url: "http://minimal.com/kernel"
+kernel_sha: "minimalsha123"
+dtrfs_url: "http://minimal.com/dtrfs"
+dtrfs_sha: "dtrfssha456"
+
