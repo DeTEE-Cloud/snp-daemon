@@ -7,7 +7,7 @@
 source "/etc/detee/daemon/vms/$VM_UUID"
 
 mandatory_vars=("KERNEL" "INITRD" "PARAMS" "CPU_TYPE" \
-  "VCPUS" "MEMORY" "MAX_MEMORY" "DISK" "DISK_SIZE")
+  "VCPUS" "MEMORY" "MAX_MEMORY" "DISK")
 for var in "${mandatory_vars[@]}"; do
   if [ -z "${!var}" ]; then
     echo "Environment variable $var is not set."
@@ -50,8 +50,6 @@ while read -r interface; do
 done <<< "$( echo "$interfaces" )"
 
 vm_disk="/root/dtrfs/arch-1-ghe0.qcow2"
-
-[[ -f $DISK ]] || qemu-img create -f qcow2 ${DISK} ${DISK_SIZE}
 
 qemu-system-x86_64 $qemu_device_params \
     -enable-kvm -cpu $CPU_TYPE -vga none \

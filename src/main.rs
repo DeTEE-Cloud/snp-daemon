@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // println!("{:#?}", config);
     // let config = Config::from_file("test_data/config5.yaml")?;
     // println!("{:#?}", config);
-    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req4.yaml")?;
+    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req2.yaml")?;
     // println!("{:#?}", new_vm_req);
     
     // let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req2.yaml")?;
@@ -29,11 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req4.yaml")?;
     // println!("{:#?}", new_vm_req);
     let vm = state::VM::new(new_vm_req, &config, &mut res);
-    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req4.yaml")?;
-    let vm = state::VM::new(new_vm_req, &config, &mut res);
-    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req4.yaml")?;
-    let vm = state::VM::new(new_vm_req, &config, &mut res);
     println!("vm: {:#?}", vm);
-    println!("res: {:#?}", res);
+    println!("{:?}", vm.unwrap().start());
     Ok(())
 }
