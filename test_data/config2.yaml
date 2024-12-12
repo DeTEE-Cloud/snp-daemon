@@ -1,6 +1,6 @@
 max_cores_per_vm: 16
 max_vcpu_reservation: 32
-max_mem_reservation: 65536
+max_mem_reservation: 1265536
 network_interfaces:
   - driver: "Bridge"
     device: "br0"
@@ -11,11 +11,7 @@ network_interfaces:
           - "10.0.0.100"
           - "10.0.0.101"
           - "10.0.0.102"
-    ipv6:
-      - subnet: "fd00::/48"
-        gateway: "fd00::1"
-        reserved_addrs:
-          - "fd00::1000"
+    ipv6: []
   - driver: "IPVTAP"
     device: "tap1"
     ipv4:
@@ -24,7 +20,12 @@ network_interfaces:
         reserved_addrs:
           - "172.16.0.10"
           - "172.16.0.11"
-    ipv6: []
+    ipv6:
+      - subnet: "2001:db8:abcd:1234::/64"
+        gateway: "2001:db8:abcd:1234::1"
+        reserved_addrs:
+          - "2001:db8:abcd:1234::dead"
+          - "2001:db8:abcd:1234::beef"
 volumes:
   - path: "/data/volume1"
     max_reservation: 500

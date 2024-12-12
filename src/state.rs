@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::constants::*;
 use anyhow::anyhow;
 use anyhow::Result;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
@@ -12,8 +13,8 @@ use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
-use serde::Deserialize;
 
+#[derive(Debug)]
 pub struct Resources {
     // QEMU does not support MHz limiation
     reserved_vcpus: usize,
@@ -27,7 +28,18 @@ pub struct Resources {
 }
 
 impl Resources {
-    fn reserve_ports(&mut self, extra_ports: usize, config: &Config) -> Vec<u16> {
+    pub fn new() -> Self {
+        Resources {
+            reserved_vcpus: 0,
+            reserved_memory: 0,
+            reserved_ports: HashSet::new(),
+            storage_pools: Vec::new(),
+            reserved_ips: HashSet::new(),
+            reserved_if_names: HashSet::new(),
+            boot_files: HashSet::new(),
+        }
+    }
+    fn get_free_ports(&mut self, extra_ports: usize, config: &Config) -> Vec<u16> {
         use rand::Rng;
         let total_ports = extra_ports + 1;
         if config.public_port_range.len() < self.reserved_ports.len() + total_ports as usize {
@@ -40,7 +52,7 @@ impl Resources {
         for _ in 0..total_ports {
             for _ in 0..5 {
                 let port = rand::thread_rng().gen_range(config.public_port_range.clone());
-                if self.reserved_ports.insert(port) {
+                if self.reserved_ports.get(&port).is_none() {
                     published_ports.push(port);
                 }
                 break;
@@ -50,7 +62,7 @@ impl Resources {
         published_ports
     }
 
-    fn reserve_vm_if(&mut self) -> String {
+    fn get_free_vm_name(&mut self) -> String {
         use rand::{distributions::Alphanumeric, Rng};
         loop {
             let mut interface_name: String = rand::thread_rng()
@@ -65,20 +77,21 @@ impl Resources {
         }
     }
 
-    fn reserve_public_ipv4(&mut self, config: &Config) -> Option<VMNIC> {
+    fn get_free_ipv4(&mut self, config: &Config) -> Option<VMNIC> {
         for nic in config.network_interfaces.iter() {
             for range in nic.ipv4.iter() {
-                for ip in range.subnet.iter() {
+                for ip in range.subnet.iter().skip(1) {
                     if !range.reserved_addrs.contains(&ip.address())
-                        && !self.reserved_ips.contains(&ip.to_string())
+                        && !self.reserved_ips.contains(&ip.address().to_string())
+                        && ip.address() != range.gateway
                     {
                         let if_config = match nic.driver {
                             crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
-                                name: self.reserve_vm_if(),
+                                name: self.get_free_vm_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::IPVTAP => InterfaceConfig::IPVTAP {
-                                name: self.reserve_vm_if(),
+                                name: self.get_free_vm_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
@@ -90,12 +103,12 @@ impl Resources {
                             .network()
                             .to_string()
                             .split('/')
-                            .next()
+                            .nth(1)
                             .unwrap()
                             .to_string();
                         ips.push(IPConfig {
                             address: ip.address().to_string(),
-                            subnet: mask,
+                            mask,
                             gateway: range.gateway.to_string(),
                         });
                         return Some(VMNIC { if_config, ips });
@@ -107,20 +120,21 @@ impl Resources {
     }
 
     // TODO: refactor this garbage cause it's only one char different from the previous one
-    fn reserve_public_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
+    fn get_free_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
         for nic in config.network_interfaces.iter() {
             for range in nic.ipv6.iter() {
-                for ip in range.subnet.iter() {
+                for ip in range.subnet.iter().skip(1) {
                     if !range.reserved_addrs.contains(&ip.address())
-                        && !self.reserved_ips.contains(&ip.to_string())
+                        && !self.reserved_ips.contains(&ip.address().to_string())
+                        && ip.address() != range.gateway
                     {
                         let if_config = match nic.driver {
                             crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
-                                name: self.reserve_vm_if(),
+                                name: self.get_free_vm_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::IPVTAP => InterfaceConfig::IPVTAP {
-                                name: self.reserve_vm_if(),
+                                name: self.get_free_vm_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
@@ -132,12 +146,12 @@ impl Resources {
                             .network()
                             .to_string()
                             .split('/')
-                            .next()
+                            .nth(1)
                             .unwrap()
                             .to_string();
                         ips.push(IPConfig {
                             address: ip.address().to_string(),
-                            subnet: mask,
+                            mask,
                             gateway: range.gateway.to_string(),
                         });
                         return Some(VMNIC { if_config, ips });
@@ -175,8 +189,25 @@ impl Resources {
         self.boot_files.insert(sha);
         Ok(())
     }
+
+    fn reserve_vm_resources(&mut self, vm: &VM) {
+        self.reserved_vcpus += vm.vcpus;
+        self.reserved_memory += vm.memory;
+        for nic in vm.nics.iter() {
+            if let Some(vtap) = nic.if_config.vtap_name() {
+                self.reserved_if_names.insert(vtap);
+            }
+            for ip in nic.ips.iter() {
+                self.reserved_ips.insert(ip.address.clone());
+            }
+        }
+        for (host_port, _) in vm.fw_ports.iter() {
+            self.reserved_ports.insert(*host_port);
+        }
+    }
 }
 
+#[derive(Debug)]
 pub struct StoragePool {
     path: String,
     current_reservation: u64,
@@ -184,6 +215,7 @@ pub struct StoragePool {
     // tier: StorageTier,
 }
 
+#[derive(Debug)]
 pub enum InterfaceConfig {
     // TODO: instead of QEMU userspace NAT, use iptables kernelspace NAT
     // in case of QEMU-base NAT, device name is not needed
@@ -229,13 +261,15 @@ impl InterfaceConfig {
     }
 }
 
+#[derive(Debug)]
 struct IPConfig {
     address: String,
     // requires short format (example: 24)
-    subnet: String,
+    mask: String,
     gateway: String,
 }
 
+#[derive(Debug)]
 pub struct VMNIC {
     if_config: InterfaceConfig,
     ips: Vec<IPConfig>,
@@ -247,6 +281,7 @@ impl VMNIC {
     }
 }
 
+#[derive(Debug)]
 pub struct VM {
     uuid: String,
     hostname: String,
@@ -289,6 +324,7 @@ impl NewVMRequest {
     }
 }
 
+#[derive(Debug)]
 pub enum VMCreationErrors {
     NATandIPv4Conflict,
     TooManyCores,
@@ -336,13 +372,13 @@ impl VM {
 
         let mut vm_nics = Vec::new();
         if req.public_ipv4 {
-            match res.reserve_public_ipv4(config) {
+            match res.get_free_ipv4(config) {
                 Some(vmnic) => vm_nics.push(vmnic),
                 None => return Err(VMCreationErrors::IPv4NotAvailable),
             }
         }
         if req.public_ipv6 {
-            match res.reserve_public_ipv4(config) {
+            match res.get_free_ipv6(config) {
                 Some(mut vmnic) => {
                     if let Some(mut existing_vmnic) = vm_nics.pop() {
                         if vmnic.if_config.device_name() == existing_vmnic.if_config.device_name() {
@@ -357,11 +393,6 @@ impl VM {
                     }
                 }
                 None => {
-                    if let Some(existing_vmnic) = vm_nics.pop() {
-                        for ip in existing_vmnic.ips {
-                            res.reserved_ips.remove(&ip.address);
-                        }
-                    }
                     return Err(VMCreationErrors::IPv4NotAvailable);
                 }
             }
@@ -370,22 +401,17 @@ impl VM {
         let mut host_ports: Vec<u16> = Vec::new();
         let mut port_pairs: Vec<(u16, u16)> = Vec::new();
         if !req.public_ipv4 {
-            host_ports.append(res.reserve_ports(req.extra_ports.len(), &config).as_mut());
+            host_ports.append(res.get_free_ports(req.extra_ports.len(), &config).as_mut());
             if host_ports.len() == 0 {
-                for nic in vm_nics {
-                    for ip in nic.ips {
-                        res.reserved_ips.remove(&ip.address);
-                    }
-                }
                 return Err(VMCreationErrors::NotEnoughPorts);
             }
             port_pairs.push((host_ports[0], 22));
             for i in 0..req.extra_ports.len() {
-                port_pairs.push((host_ports[i+1], req.extra_ports[i]));
+                port_pairs.push((host_ports[i + 1], req.extra_ports[i]));
             }
         }
 
-        Ok(VM {
+        let vm = VM {
             uuid: req.uuid,
             hostname: req.hostname,
             admin_key: req.admin_key,
@@ -396,7 +422,9 @@ impl VM {
             kernel_sha: req.kernel_sha,
             dtrfs_sha: req.dtrfs_sha,
             fw_ports: port_pairs,
-        })
+        };
+        res.reserve_vm_resources(&vm);
+        Ok(vm)
     }
 
     pub fn deploy(&self) -> Result<()> {
@@ -430,7 +458,7 @@ impl VM {
             for ip in nic.ips.iter() {
                 ip_string += &format!(
                     "detee_net_eth{}={}_{}_{}",
-                    i, ip.address, ip.subnet, ip.gateway
+                    i, ip.address, ip.mask, ip.gateway
                 );
             }
             i += 1;

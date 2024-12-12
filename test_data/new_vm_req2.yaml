@@ -7,8 +7,7 @@ public_ipv6: false
 disk_size: 10
 vcpus: 1
 memory: 2048
-kernel_url: "http://minimal.com/kernel"
-kernel_sha: "minimalsha123"
-dtrfs_url: "http://minimal.com/dtrfs"
-dtrfs_sha: "dtrfssha456"
-
+kernel_url: "http://pb1n.de/?d25eec"
+kernel_sha: "be29dfef7157bfe860e94e96dcfab2318c5006e92e8d846a3ad7aa804b3b994e"
+dtrfs_url: "http://pb1n.de/?e46db9"
+dtrfs_sha: "62e7362c9350d60698cae6eed302562a2b41bec1d248889baad302da19c3bb47"
