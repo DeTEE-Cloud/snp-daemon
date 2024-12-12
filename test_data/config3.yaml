@@ -1,6 +1,6 @@
 max_cores_per_vm: 12
 max_vcpu_reservation: 24
-max_mem_reservation: 49152
+max_mem_reservation_mb: 49152
 network_interfaces:
   - driver: "IPVTAP"
     device: "tap0"
@@ -13,7 +13,7 @@ network_interfaces:
           - "2001:db8:abcd:1234::beef"
 volumes:
   - path: "/ipv6/volume"
-    max_reservation: 600
+    max_reservation_gb: 600
 public_port_range:
   start: 15000
   end: 16000

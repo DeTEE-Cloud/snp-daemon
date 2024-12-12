@@ -1,6 +1,6 @@
 max_cores_per_vm: 4
 max_vcpu_reservation: 8
-max_mem_reservation: 16384
+max_mem_reservation_mb: 16384
 network_interfaces:
   - driver: "MACVTAP"
     device: "eth0"
@@ -18,7 +18,7 @@ network_interfaces:
           - "2001:db8::5678"
 volumes:
   - path: "/mnt/storage"
-    max_reservation: 200
+    max_reservation_gb: 200
 public_port_range:
   start: 8000
   end: 9000

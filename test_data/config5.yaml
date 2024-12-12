@@ -1,6 +1,6 @@
 max_cores_per_vm: 8
 max_vcpu_reservation: 16
-max_mem_reservation: 32768
+max_mem_reservation_mb: 32768
 network_interfaces:
   - driver: "Bridge"
     device: "br1"
@@ -14,7 +14,7 @@ network_interfaces:
         reserved_addrs: []
 volumes:
   - path: "/network/volume"
-    max_reservation: 750
+    max_reservation_gb: 750
 public_port_range:
   start: 6000
   end: 7000

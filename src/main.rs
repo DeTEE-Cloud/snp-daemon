@@ -7,8 +7,8 @@ use crate::config::Config;
 use crate::state::NewVMRequest;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut res = state::Resources::new();
-    let config = Config::from_file("test_data/config2.yaml")?;
+    let config = Config::from_file("prod_setting/config1.yaml")?;
+    let mut res = state::Resources::new(&config.volumes);
     // println!("{:#?}", config);
 
     // let config = Config::from_file("test_data/config2.yaml")?;
@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // println!("{:#?}", config);
     // let config = Config::from_file("test_data/config5.yaml")?;
     // println!("{:#?}", config);
-    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req2.yaml")?;
+    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req3.yaml")?;
     // println!("{:#?}", new_vm_req);
     
     // let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req2.yaml")?;

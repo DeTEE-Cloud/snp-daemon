@@ -1,6 +1,6 @@
 max_cores_per_vm: 16
 max_vcpu_reservation: 32
-max_mem_reservation: 1265536
+max_mem_reservation_mb: 1265536
 network_interfaces:
   - driver: "Bridge"
     device: "br0"
@@ -27,12 +27,8 @@ network_interfaces:
           - "2001:db8:abcd:1234::dead"
           - "2001:db8:abcd:1234::beef"
 volumes:
-  - path: "/data/volume1"
-    max_reservation: 500
-  - path: "/data/volume2"
-    max_reservation: 1000
-  - path: "/backup"
-    max_reservation: 2000
+  - path: "/etc/detee/daemon/vms/"
+    max_reservation_gb: 500
 public_port_range:
   start: 10000
   end: 11000

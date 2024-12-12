@@ -4,9 +4,9 @@ admin_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAAKeyExampleForTesting"
 extra_ports: [1234, 5678]
 public_ipv4: false
 public_ipv6: true
-disk_size: 25
+disk_size_gb: 25
 vcpus: 2
-memory: 4096
+memory_mb: 4096
 kernel_url: "http://pb1n.de/?d25eec"
 kernel_sha: "be29dfef7157bfe860e94e96dcfab2318c5006e92e8d846a3ad7aa804b3b994e"
 dtrfs_url: "http://pb1n.de/?e46db9"

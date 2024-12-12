@@ -11,6 +11,7 @@ use std::fs::remove_file;
 use std::fs::File;
 use std::io::Read;
 use std::io::Write;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::process::Command;
 
@@ -28,18 +29,36 @@ pub struct Resources {
 }
 
 impl Resources {
-    pub fn new() -> Self {
+    pub fn new(config_volumes: &Vec<crate::config::Volume>) -> Self {
+        let mut storage_pools = Vec::new();
+        for config_vol in config_volumes.iter() {
+            storage_pools.push(StoragePool {
+                path: config_vol.path.clone(),
+                // TODO: check if the storage is actualy available at that path
+                available_gb: config_vol.max_reservation_gb,
+            });
+        }
         Resources {
             reserved_vcpus: 0,
             reserved_memory: 0,
             reserved_ports: HashSet::new(),
-            storage_pools: Vec::new(),
+            storage_pools,
             reserved_ips: HashSet::new(),
             reserved_if_names: HashSet::new(),
             boot_files: HashSet::new(),
         }
     }
-    fn get_free_ports(&mut self, extra_ports: usize, config: &Config) -> Vec<u16> {
+
+    fn available_storage_pool(&mut self, required_gb: usize) -> Option<String> {
+        self.storage_pools.sort_by_key(|p| p.available_gb);
+        let pool = self.storage_pools.last()?;
+        if pool.available_gb > required_gb {
+            return Some(pool.path.clone());
+        }
+        None
+    }
+
+    fn available_ports(&mut self, extra_ports: usize, config: &Config) -> Vec<u16> {
         use rand::Rng;
         let total_ports = extra_ports + 1;
         if config.public_port_range.len() < self.reserved_ports.len() + total_ports as usize {
@@ -62,7 +81,7 @@ impl Resources {
         published_ports
     }
 
-    fn get_free_vm_name(&mut self) -> String {
+    fn available_if_name(&mut self) -> String {
         use rand::{distributions::Alphanumeric, Rng};
         loop {
             let mut interface_name: String = rand::thread_rng()
@@ -77,7 +96,7 @@ impl Resources {
         }
     }
 
-    fn get_free_ipv4(&mut self, config: &Config) -> Option<VMNIC> {
+    fn available_ipv4(&mut self, config: &Config) -> Option<VMNIC> {
         for nic in config.network_interfaces.iter() {
             for range in nic.ipv4.iter() {
                 for ip in range.subnet.iter().skip(1) {
@@ -87,11 +106,11 @@ impl Resources {
                     {
                         let if_config = match nic.driver {
                             crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
-                                name: self.get_free_vm_name(),
+                                name: self.available_if_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::IPVTAP => InterfaceConfig::IPVTAP {
-                                name: self.get_free_vm_name(),
+                                name: self.available_if_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
@@ -99,16 +118,9 @@ impl Resources {
                             },
                         };
                         let mut ips = Vec::new();
-                        let mask = ip
-                            .network()
-                            .to_string()
-                            .split('/')
-                            .nth(1)
-                            .unwrap()
-                            .to_string();
                         ips.push(IPConfig {
                             address: ip.address().to_string(),
-                            mask,
+                            mask: calc_ipv4_netmask(ip.address(), range.gateway),
                             gateway: range.gateway.to_string(),
                         });
                         return Some(VMNIC { if_config, ips });
@@ -120,7 +132,7 @@ impl Resources {
     }
 
     // TODO: refactor this garbage cause it's only one char different from the previous one
-    fn get_free_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
+    fn available_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
         for nic in config.network_interfaces.iter() {
             for range in nic.ipv6.iter() {
                 for ip in range.subnet.iter().skip(1) {
@@ -130,11 +142,11 @@ impl Resources {
                     {
                         let if_config = match nic.driver {
                             crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
-                                name: self.get_free_vm_name(),
+                                name: self.available_if_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::IPVTAP => InterfaceConfig::IPVTAP {
-                                name: self.get_free_vm_name(),
+                                name: self.available_if_name(),
                                 device: nic.device.clone(),
                             },
                             crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
@@ -142,16 +154,9 @@ impl Resources {
                             },
                         };
                         let mut ips = Vec::new();
-                        let mask = ip
-                            .network()
-                            .to_string()
-                            .split('/')
-                            .nth(1)
-                            .unwrap()
-                            .to_string();
                         ips.push(IPConfig {
                             address: ip.address().to_string(),
-                            mask,
+                            mask: calc_ipv6_netmask(ip.address(), range.gateway),
                             gateway: range.gateway.to_string(),
                         });
                         return Some(VMNIC { if_config, ips });
@@ -192,7 +197,7 @@ impl Resources {
 
     fn reserve_vm_resources(&mut self, vm: &VM) {
         self.reserved_vcpus += vm.vcpus;
-        self.reserved_memory += vm.memory;
+        self.reserved_memory += vm.memory_mb;
         for nic in vm.nics.iter() {
             if let Some(vtap) = nic.if_config.vtap_name() {
                 self.reserved_if_names.insert(vtap);
@@ -204,11 +209,18 @@ impl Resources {
         for (host_port, _) in vm.fw_ports.iter() {
             self.reserved_ports.insert(*host_port);
         }
+
+        for storage_pool in self.storage_pools.iter_mut() {
+            if storage_pool.path == vm.storage_pool_path {
+                storage_pool.available_gb -= vm.disk_size_gb;
+                break;
+            }
+        }
     }
 
     fn free_vm_resources(&mut self, vm: &VM) {
         self.reserved_vcpus -= vm.vcpus;
-        self.reserved_memory -= vm.memory;
+        self.reserved_memory -= vm.memory_mb;
         for nic in vm.nics.iter() {
             if let Some(vtap) = nic.if_config.vtap_name() {
                 self.reserved_if_names.remove(&vtap);
@@ -226,7 +238,7 @@ impl Resources {
 #[derive(Debug)]
 pub struct StoragePool {
     path: String,
-    current_reservation: u64,
+    available_gb: usize,
     // add mechanic to detect storage tier
     // tier: StorageTier,
 }
@@ -308,11 +320,12 @@ pub struct VM {
     // cpu_type: String,
     vcpus: usize,
     // memory in MB
-    memory: usize,
+    memory_mb: usize,
     // disk size in GB
-    disk_size: usize,
+    disk_size_gb: usize,
     kernel_sha: String,
     dtrfs_sha: String,
+    storage_pool_path: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -323,9 +336,9 @@ pub struct NewVMRequest {
     extra_ports: Vec<u16>,
     public_ipv4: bool,
     public_ipv6: bool,
-    disk_size: usize,
+    disk_size_gb: usize,
     vcpus: usize,
-    memory: usize,
+    memory_mb: usize,
     kernel_url: String,
     kernel_sha: String,
     dtrfs_url: String,
@@ -368,7 +381,7 @@ impl VM {
         if config.max_vcpu_reservation < res.reserved_vcpus.saturating_add(req.vcpus) {
             return Err(VMCreationErrors::NotEnoughCPU);
         }
-        if config.max_mem_reservation < res.reserved_memory.saturating_add(req.memory) {
+        if config.max_mem_reservation_mb < res.reserved_memory.saturating_add(req.memory_mb) {
             return Err(VMCreationErrors::NotEnoughMemory);
         }
 
@@ -388,13 +401,13 @@ impl VM {
 
         let mut vm_nics = Vec::new();
         if req.public_ipv4 {
-            match res.get_free_ipv4(config) {
+            match res.available_ipv4(config) {
                 Some(vmnic) => vm_nics.push(vmnic),
                 None => return Err(VMCreationErrors::IPv4NotAvailable),
             }
         }
         if req.public_ipv6 {
-            match res.get_free_ipv6(config) {
+            match res.available_ipv6(config) {
                 Some(mut vmnic) => {
                     if let Some(mut existing_vmnic) = vm_nics.pop() {
                         if vmnic.if_config.device_name() == existing_vmnic.if_config.device_name() {
@@ -417,7 +430,7 @@ impl VM {
         let mut host_ports: Vec<u16> = Vec::new();
         let mut port_pairs: Vec<(u16, u16)> = Vec::new();
         if !req.public_ipv4 {
-            host_ports.append(res.get_free_ports(req.extra_ports.len(), &config).as_mut());
+            host_ports.append(res.available_ports(req.extra_ports.len(), &config).as_mut());
             if host_ports.len() == 0 {
                 return Err(VMCreationErrors::NotEnoughPorts);
             }
@@ -427,18 +440,25 @@ impl VM {
             }
         }
 
+        let storage_pool_path = match res.available_storage_pool(req.disk_size_gb) {
+            Some(path) => path,
+            None => return Err(VMCreationErrors::NotEnoughStorage),
+        };
+
         let vm = VM {
             uuid: req.uuid,
             hostname: req.hostname,
             admin_key: req.admin_key,
             nics: vm_nics,
             vcpus: req.vcpus,
-            memory: req.memory,
-            disk_size: req.disk_size,
+            memory_mb: req.memory_mb,
+            disk_size_gb: req.disk_size_gb,
             kernel_sha: req.kernel_sha,
             dtrfs_sha: req.dtrfs_sha,
             fw_ports: port_pairs,
+            storage_pool_path,
         };
+
         res.reserve_vm_resources(&vm);
         Ok(vm)
     }
@@ -477,7 +497,11 @@ impl VM {
     // This means we can enforce the path to the disk.
     // This may change in the future as the VM is allowed to have multiple disks.
     pub fn disk_path(&self) -> String {
-        VM_DISK_DIR.to_string() + &self.uuid + ".qcow2"
+        let dir = match self.storage_pool_path.ends_with("/") {
+            true => self.storage_pool_path.clone(),
+            false => self.storage_pool_path.clone() + "/",
+        };
+        dir + &self.uuid + ".qcow2"
     }
 
     pub fn kernel_params(&self) -> String {
@@ -520,19 +544,13 @@ impl VM {
             vars += &format!("NAT_PORT_FW={}", ports.trim_end());
         }
 
-        vars += &format!(
-            "KERNEL={}\n",
-            VM_BOOT_DIR.to_string() + &self.kernel_sha
-        );
-        vars += &format!(
-            "INITRD={}\n",
-            VM_BOOT_DIR.to_string() + &self.dtrfs_sha
-        );
+        vars += &format!("KERNEL={}\n", VM_BOOT_DIR.to_string() + &self.kernel_sha);
+        vars += &format!("INITRD={}\n", VM_BOOT_DIR.to_string() + &self.dtrfs_sha);
         vars += &format!("PARAMS={}\n", self.kernel_params());
         vars += &format!("CPU_TYPE={}\n", QEMU_VM_CPU_TYPE);
         vars += &format!("VCPUS={}\n", self.vcpus);
-        vars += &format!("MEMORY={}MB\n", self.memory);
-        vars += &format!("MAX_MEMORY={}MB\n", self.memory + 256);
+        vars += &format!("MEMORY={}MB\n", self.memory_mb);
+        vars += &format!("MAX_MEMORY={}MB\n", self.memory_mb + 256);
         vars += &format!("DISK={}\n", self.disk_path());
 
         let mut file = File::create(VM_CONFIG_DIR.to_string() + &self.uuid)?;
@@ -582,7 +600,8 @@ impl VM {
         contents += &format!("[Install]\n");
         contents += &format!("WantedBy=multi-user.target\n");
 
-        let mut file = File::create("/tmp/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
+        let mut file =
+            File::create("/tmp/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
         file.write_all(contents.as_bytes())?;
         Ok(())
     }
@@ -598,7 +617,7 @@ impl VM {
             .arg("-f")
             .arg("qcow2")
             .arg(self.disk_path())
-            .arg(self.disk_size.to_string() + "G")
+            .arg(self.disk_size_gb.to_string() + "G")
             .output()?;
         if !result.status.success() {
             return Err(anyhow!(
@@ -658,4 +677,42 @@ fn compute_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
     }
     let result = hasher.finalize();
     Ok(format!("{:x}", result))
+}
+
+fn calc_ipv4_netmask(ip: Ipv4Addr, gateway: Ipv4Addr) -> String {
+    // Convert the IPs to u32 for easier bit manipulation
+    let ip_u32 = u32::from(ip);
+    let gateway_u32 = u32::from(gateway);
+
+    // Find the smallest common prefix
+    let mut prefix_len = 0;
+    for i in 1..=32 {
+        if (ip_u32 >> (32 - i)) == (gateway_u32 >> (32 - i)) {
+            prefix_len = i;
+        } else {
+            break;
+        }
+    }
+
+    // Return the mask as a string
+    prefix_len.to_string()
+}
+
+fn calc_ipv6_netmask(ip: Ipv6Addr, gateway: Ipv6Addr) -> String {
+    // Convert the IPs to u128 for easier bit manipulation
+    let ip_u128 = u128::from(ip);
+    let gateway_u128 = u128::from(gateway);
+
+    // Find the smallest common prefix
+    let mut prefix_len = 0;
+    for i in 1..=128 {
+        if (ip_u128 >> (128 - i)) == (gateway_u128 >> (128 - i)) {
+            prefix_len = i;
+        } else {
+            break;
+        }
+    }
+
+    // Return the mask as a string
+    prefix_len.to_string()
 }

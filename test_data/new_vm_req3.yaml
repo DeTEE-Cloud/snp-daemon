@@ -4,9 +4,9 @@ admin_key: "ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEExtendedKeyExample"
 extra_ports: []
 public_ipv4: true
 public_ipv6: true
-disk_size: 200
+disk_size_gb: 35
 vcpus: 2
-memory: 65536
+memory_mb: 5000
 kernel_url: "http://pb1n.de/?d25eec"
 kernel_sha: "be29dfef7157bfe860e94e96dcfab2318c5006e92e8d846a3ad7aa804b3b994e"
 dtrfs_url: "http://pb1n.de/?e46db9"
