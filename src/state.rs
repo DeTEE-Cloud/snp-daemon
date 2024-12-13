@@ -4,7 +4,9 @@ use crate::constants::*;
 use anyhow::anyhow;
 use anyhow::Result;
 use serde::Deserialize;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::fs::remove_file;
@@ -15,13 +17,14 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Resources {
+    existing_vms: HashSet<String>,
     // QEMU does not support MHz limiation
     reserved_vcpus: usize,
     reserved_memory: usize,
     reserved_ports: HashSet<u16>,
-    storage_pools: Vec<StoragePool>,
+    reserved_storage: HashMap<String, usize>,
     reserved_ips: HashSet<String>,
     reserved_if_names: HashSet<String>,
     // sha256sum -> absolute path
@@ -29,6 +32,19 @@ pub struct Resources {
 }
 
 impl Resources {
+    fn save_to_disk(&self) -> Result<()> {
+        let mut file = File::create(USED_RESOURCES)?;
+        file.write_all(serde_yaml::to_string(self)?.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn load_from_disk() -> Result<Self> {
+        let content = std::fs::read_to_string(USED_RESOURCES)?;
+        let mut res: Self = serde_yaml::from_str(&content)?;
+        res.scan_boot_files().unwrap();
+        Ok(res)
+    }
+
     pub fn new(config_volumes: &Vec<crate::config::Volume>) -> Self {
         let mut storage_pools = Vec::new();
         for config_vol in config_volumes.iter() {
@@ -39,23 +55,32 @@ impl Resources {
             });
         }
         let mut res = Resources {
+            existing_vms: HashSet::new(),
             reserved_vcpus: 0,
             reserved_memory: 0,
             reserved_ports: HashSet::new(),
-            storage_pools,
+            reserved_storage: HashMap::new(),
             reserved_ips: HashSet::new(),
             reserved_if_names: HashSet::new(),
             boot_files: HashSet::new(),
         };
         res.scan_boot_files().unwrap();
+        let _ = res.save_to_disk();
         res
     }
 
-    fn available_storage_pool(&mut self, required_gb: usize) -> Option<String> {
-        self.storage_pools.sort_by_key(|p| p.available_gb);
-        let pool = self.storage_pools.last()?;
-        if pool.available_gb > required_gb {
-            return Some(pool.path.clone());
+    fn available_storage_pool(&mut self, required_gb: usize, config: &Config) -> Option<String> {
+        let mut volumes = config.volumes.clone();
+        for volume in volumes.iter_mut() {
+            if let Some(reservation) = self.reserved_storage.get(&volume.path) {
+                volume.max_reservation_gb -= reservation;
+            }
+        }
+        volumes.sort_by_key(|v| v.max_reservation_gb);
+        if let Some(biggest_volume) = volumes.last() {
+            if biggest_volume.max_reservation_gb > required_gb {
+                return Some(biggest_volume.path.clone());
+            }
         }
         None
     }
@@ -133,7 +158,6 @@ impl Resources {
         None
     }
 
-    // TODO: refactor this garbage cause it's only one char different from the previous one
     fn available_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
         for nic in config.network_interfaces.iter() {
             for range in nic.ipv6.iter() {
@@ -198,6 +222,7 @@ impl Resources {
     }
 
     fn reserve_vm_resources(&mut self, vm: &VM) {
+        self.existing_vms.insert(vm.uuid.clone());
         self.reserved_vcpus += vm.vcpus;
         self.reserved_memory += vm.memory_mb;
         for nic in vm.nics.iter() {
@@ -212,15 +237,15 @@ impl Resources {
             self.reserved_ports.insert(*host_port);
         }
 
-        for storage_pool in self.storage_pools.iter_mut() {
-            if storage_pool.path == vm.storage_pool_path {
-                storage_pool.available_gb -= vm.disk_size_gb;
-                break;
-            }
-        }
+        self.reserved_storage
+            .entry(vm.storage_dir.clone())
+            .and_modify(|gb| *gb += vm.disk_size_gb)
+            .or_insert(vm.disk_size_gb);
+        let _ = self.save_to_disk();
     }
 
     fn free_vm_resources(&mut self, vm: &VM) {
+        self.existing_vms.remove(&vm.uuid);
         self.reserved_vcpus -= vm.vcpus;
         self.reserved_memory -= vm.memory_mb;
         for nic in vm.nics.iter() {
@@ -234,10 +259,14 @@ impl Resources {
         for (host_port, _) in vm.fw_ports.iter() {
             self.reserved_ports.remove(host_port);
         }
+        self.reserved_storage
+            .entry(vm.storage_dir.clone())
+            .and_modify(|gb| *gb -= vm.disk_size_gb);
+        let _ = self.save_to_disk();
     }
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct StoragePool {
     path: String,
     available_gb: usize,
@@ -245,12 +274,11 @@ pub struct StoragePool {
     // tier: StorageTier,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub enum InterfaceConfig {
     // TODO: instead of QEMU userspace NAT, use iptables kernelspace NAT
     // in case of QEMU-base NAT, device name is not needed
     NAT { device: String },
-    // TODO: figure how to calculate IF_NAME based on index
     MACVTAP { name: String, device: String },
     IPVTAP { name: String, device: String },
     Bridge { device: String },
@@ -291,7 +319,7 @@ impl InterfaceConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 struct IPConfig {
     address: String,
     // requires short format (example: 24)
@@ -299,7 +327,7 @@ struct IPConfig {
     gateway: String,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct VMNIC {
     if_config: InterfaceConfig,
     ips: Vec<IPConfig>,
@@ -311,9 +339,9 @@ impl VMNIC {
     }
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct VM {
-    uuid: String,
+    pub uuid: String,
     hostname: String,
     admin_key: String,
     fw_ports: Vec<(u16, u16)>,
@@ -325,7 +353,7 @@ pub struct VM {
     disk_size_gb: usize,
     kernel_sha: String,
     dtrfs_sha: String,
-    storage_pool_path: String,
+    storage_dir: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -353,8 +381,25 @@ impl NewVMRequest {
     }
 }
 
+#[derive(Deserialize, Debug)]
+pub struct UpdateVMReq {
+    pub uuid: String,
+    vcpus: usize,
+    memory_mb: usize,
+    disk_size_gb: usize,
+}
+
+impl UpdateVMReq {
+    pub fn from_file(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let content = std::fs::read_to_string(path)?;
+        let request: UpdateVMReq = serde_yaml::from_str(&content)?;
+        Ok(request)
+    }
+}
+
 #[derive(Debug)]
 pub enum VMCreationErrors {
+    VMAlreadyExists,
     NATandIPv4Conflict,
     TooManyCores,
     NotEnoughPorts,
@@ -363,7 +408,10 @@ pub enum VMCreationErrors {
     NotEnoughStorage,
     IPv4NotAvailable,
     IPv6NotAvailable,
+    DiskTooSmall,
+    ServerDiskError(String),
     BootFileError(String),
+    HypervizorError(String),
 }
 
 impl VM {
@@ -372,6 +420,9 @@ impl VM {
         config: &Config,
         res: &mut Resources,
     ) -> Result<Self, VMCreationErrors> {
+        if res.existing_vms.contains(&req.uuid) {
+            return Err(VMCreationErrors::VMAlreadyExists);
+        }
         if req.extra_ports.len() > 0 && req.public_ipv4 {
             return Err(VMCreationErrors::NATandIPv4Conflict);
         }
@@ -383,6 +434,9 @@ impl VM {
         }
         if config.max_mem_reservation_mb < res.reserved_memory.saturating_add(req.memory_mb) {
             return Err(VMCreationErrors::NotEnoughMemory);
+        }
+        if req.disk_size_gb < 4 {
+            return Err(VMCreationErrors::DiskTooSmall);
         }
 
         if let Err(kernel_file_error) =
@@ -440,7 +494,7 @@ impl VM {
             }
         }
 
-        let storage_pool_path = match res.available_storage_pool(req.disk_size_gb) {
+        let storage_pool_path = match res.available_storage_pool(req.disk_size_gb, config) {
             Some(path) => path,
             None => return Err(VMCreationErrors::NotEnoughStorage),
         };
@@ -456,40 +510,103 @@ impl VM {
             kernel_sha: req.kernel_sha,
             dtrfs_sha: req.dtrfs_sha,
             fw_ports: port_pairs,
-            storage_pool_path,
+            storage_dir: storage_pool_path,
         };
 
+        if let Err(e) = vm.write_config() {
+            return Err(VMCreationErrors::ServerDiskError(e.to_string()));
+        }
         res.reserve_vm_resources(&vm);
         Ok(vm)
     }
 
+    // TODO: test to see if this works
+    pub fn update(
+        &mut self,
+        req: UpdateVMReq,
+        config: &Config,
+        res: &mut Resources,
+    ) -> Result<(), VMCreationErrors> {
+        if config.max_cores_per_vm < req.vcpus {
+            return Err(VMCreationErrors::TooManyCores);
+        }
+        if config.max_vcpu_reservation
+            < res
+                .reserved_vcpus
+                .saturating_sub(self.vcpus)
+                .saturating_add(req.vcpus)
+        {
+            return Err(VMCreationErrors::NotEnoughCPU);
+        }
+        if config.max_mem_reservation_mb
+            < res
+                .reserved_memory
+                .saturating_sub(self.memory_mb)
+                .saturating_add(req.memory_mb)
+        {
+            return Err(VMCreationErrors::NotEnoughMemory);
+        }
+        if req.disk_size_gb < self.disk_size_gb {
+            return Err(VMCreationErrors::DiskTooSmall);
+        }
+
+        res.reserved_memory -= self.memory_mb;
+        res.reserved_memory += req.memory_mb;
+        res.reserved_vcpus -= self.vcpus;
+        res.reserved_vcpus += req.vcpus;
+
+        res.reserved_storage
+            .entry(self.storage_dir.clone())
+            .and_modify(|gb| {
+                *gb -= self.disk_size_gb;
+                *gb += req.disk_size_gb;
+            });
+
+        self.memory_mb = req.memory_mb;
+        self.vcpus = req.vcpus;
+        self.disk_size_gb = req.disk_size_gb;
+
+        if let Err(e) = systemctl_stop_and_disable(&self.uuid) {
+            return Err(VMCreationErrors::HypervizorError(e.to_string()));
+        }
+
+        if let Err(e) = self.write_config() {
+            return Err(VMCreationErrors::ServerDiskError(e.to_string()));
+        }
+
+        if let Err(e) = self.write_sh_exports() {
+            return Err(VMCreationErrors::ServerDiskError(e.to_string()));
+        }
+
+        if let Err(e) = self.resize_disk() {
+            return Err(VMCreationErrors::HypervizorError(e.to_string()));
+        }
+
+        if let Err(e) = systemctl_stop_and_disable(&self.uuid) {
+            return Err(VMCreationErrors::HypervizorError(e.to_string()));
+        }
+
+        Ok(())
+    }
+
     pub fn start(&self) -> Result<()> {
         self.create_disk()?;
-        self.write_vm_config()?;
+        self.write_sh_exports()?;
         self.write_systemd_unit_file()?;
-        // TODO: systemctl daemon-reload
-        // TODO: systemctl start
-        // TODO: systemctl enable
+        systemctl_reload()?;
+        systemctl_start_and_enable(&self.uuid)?;
         Ok(())
     }
 
     pub fn delete(&self, res: &mut Resources) -> Result<()> {
-        // TODO: systemctl stop
-        // TODO: systemctl disable
+        systemctl_stop_and_disable(&self.uuid)?;
         res.free_vm_resources(&self);
         self.delete_systemd_unit_file()?;
-        // TODO: systemctl daemon-reload
+        systemctl_reload()?;
         self.delete_disk()?;
-        self.delete_vm_config()?;
+        self.delete_sh_exports()?;
         self.delete_vtap_interfaces()?;
-        Ok(())
-    }
-
-    pub fn deploy(&self) -> Result<()> {
-        self.create_disk()?;
-        self.write_vm_config()?;
-        self.write_systemd_unit_file()?;
-        // TODO: daemon-reload, systemctl enable, systemctl start
+        self.delete_config()?;
         Ok(())
     }
 
@@ -497,9 +614,9 @@ impl VM {
     // This means we can enforce the path to the disk.
     // This may change in the future as the VM is allowed to have multiple disks.
     pub fn disk_path(&self) -> String {
-        let dir = match self.storage_pool_path.ends_with("/") {
-            true => self.storage_pool_path.clone(),
-            false => self.storage_pool_path.clone() + "/",
+        let dir = match self.storage_dir.ends_with("/") {
+            true => self.storage_dir.clone(),
+            false => self.storage_dir.clone() + "/",
         };
         dir + &self.uuid + ".qcow2"
     }
@@ -507,6 +624,13 @@ impl VM {
     pub fn kernel_params(&self) -> String {
         let mut ip_string = String::new();
         let mut i = 0;
+        if self.fw_ports.len() > 0 {
+            ip_string += &format!(
+                "detee_net_eth{}={}_{}_{} ",
+                i, "10.0.2.15", "24", "10.0.2.2"
+            );
+            i += 1;
+        }
         for nic in self.nics.iter() {
             for ip in nic.ips.iter() {
                 ip_string += &format!(
@@ -521,13 +645,28 @@ impl VM {
         format!("{} {} {}", ip_string, admin_key, hostname)
     }
 
-    pub fn write_vm_config(&self) -> Result<()> {
+    fn write_config(&self) -> Result<()> {
+        let mut file = File::create(VM_CONFIG_DIR.to_string() + &self.uuid + ".yaml")?;
+        file.write_all(serde_yaml::to_string(self)?.as_bytes())?;
+        Ok(())
+    }
+
+    fn delete_config(&self) -> Result<()> {
+        remove_file(VM_CONFIG_DIR.to_string() + &self.uuid + ".yaml")?;
+        Ok(())
+    }
+
+    fn write_sh_exports(&self) -> Result<()> {
         let mut vars = String::new();
 
         let mut i = 0;
         for nic in self.nics.iter() {
             let mut interface = String::new();
-            interface += &format!(r#"export NETWORK_INTERFACE_{}="{}"#, i, nic.if_config.if_type());
+            interface += &format!(
+                r#"export NETWORK_INTERFACE_{}="{}"#,
+                i,
+                nic.if_config.if_type()
+            );
             // device is currently ignored in case of NAT cause we assume QEMU userspace NAT
             if let Some(vtap_name) = nic.if_config.vtap_name() {
                 interface += &format!("_{}_{}", nic.if_config.device_name(), vtap_name);
@@ -543,8 +682,9 @@ impl VM {
             ports += &format!("{}:{} ", port.0, port.1);
         }
         if ports != "" {
-            vars += &format!(r#"NAT_PORT_FW="{}""#, ports.trim_end());
+            vars += &format!(r#"export NAT_PORT_FW="{}""#, ports.trim_end());
             vars += "\n";
+            vars += "export NETWORK_INTERFACE_0000=NAT\n";
         }
 
         vars += &format!(
@@ -570,17 +710,17 @@ impl VM {
         vars += &format!(r#"export DISK="{}""#, self.disk_path());
         vars += "\n";
 
-        let mut file = File::create(VM_CONFIG_DIR.to_string() + &self.uuid)?;
+        let mut file = File::create(VM_CONFIG_DIR.to_string() + &self.uuid + ".sh")?;
         file.write_all(vars.as_bytes())?;
         Ok(())
     }
 
-    pub fn delete_vm_config(&self) -> Result<()> {
-        remove_file(VM_CONFIG_DIR.to_string() + &self.uuid)?;
+    fn delete_sh_exports(&self) -> Result<()> {
+        remove_file(VM_CONFIG_DIR.to_string() + &self.uuid + ".sh")?;
         Ok(())
     }
 
-    pub fn delete_vtap_interfaces(&self) -> Result<()> {
+    fn delete_vtap_interfaces(&self) -> Result<()> {
         for nic in self.nics.iter() {
             if let Some(name) = nic.if_config.vtap_name() {
                 let result = Command::new("ip")
@@ -601,7 +741,7 @@ impl VM {
         Ok(())
     }
 
-    pub fn write_systemd_unit_file(&self) -> Result<()> {
+    fn write_systemd_unit_file(&self) -> Result<()> {
         let mut contents = String::new();
         contents += &format!("[Unit]\n");
         contents += &format!("Description=DeTEE {}\n", self.uuid);
@@ -617,17 +757,25 @@ impl VM {
         contents += &format!("[Install]\n");
         contents += &format!("WantedBy=multi-user.target\n");
 
-        let mut file = File::create("/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
+        let mut file =
+            File::create_new("/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
         file.write_all(contents.as_bytes())?;
         Ok(())
     }
 
-    pub fn delete_systemd_unit_file(&self) -> Result<()> {
-        remove_file("/tmp/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
+    fn delete_systemd_unit_file(&self) -> Result<()> {
+        remove_file("/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
         Ok(())
     }
 
-    pub fn create_disk(&self) -> Result<()> {
+    fn create_disk(&self) -> Result<()> {
+        if std::path::Path::new(&self.disk_path()).exists() {
+            return Err(anyhow!(
+                "Could not create {}. The file already exists.",
+                self.disk_path()
+            ));
+        }
+
         let result = Command::new("qemu-img")
             .arg("create")
             .arg("-f")
@@ -647,10 +795,102 @@ impl VM {
         Ok(())
     }
 
-    pub fn delete_disk(&self) -> Result<()> {
+    fn resize_disk(&self) -> Result<()> {
+        let result = Command::new("qemu-img")
+            .arg("resize")
+            .arg(self.disk_path())
+            .arg(self.disk_size_gb.to_string() + "G")
+            .output()?;
+        if !result.status.success() {
+            return Err(anyhow!(
+                "Could not create VM Disk:\n{:?}\n{:?}",
+                String::from_utf8(result.stdout)
+                    .unwrap_or("Could not grab stdout from creation script.".to_string()),
+                String::from_utf8(result.stderr)
+                    .unwrap_or("Could not grab stderr from creation script.".to_string()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn delete_disk(&self) -> Result<()> {
         remove_file(self.disk_path())?;
         Ok(())
     }
+}
+
+fn systemctl_start_and_enable(vm_uuid: &str) -> Result<()> {
+    let result = Command::new("systemctl")
+        .arg("start")
+        .arg(vm_uuid.to_string() + ".service")
+        .output()?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "Could not reload systemctl daemon:\n{:?}\n{:?}",
+            String::from_utf8(result.stdout)
+                .unwrap_or("Could not grab stdout from creation script.".to_string()),
+            String::from_utf8(result.stderr)
+                .unwrap_or("Could not grab stderr from creation script.".to_string()),
+        ));
+    }
+    let result = Command::new("systemctl")
+        .arg("enable")
+        .arg(vm_uuid.to_string() + ".service")
+        .output()?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "Could not reload systemctl daemon:\n{:?}\n{:?}",
+            String::from_utf8(result.stdout)
+                .unwrap_or("Could not grab stdout from creation script.".to_string()),
+            String::from_utf8(result.stderr)
+                .unwrap_or("Could not grab stderr from creation script.".to_string()),
+        ));
+    }
+    Ok(())
+}
+
+fn systemctl_stop_and_disable(vm_uuid: &str) -> Result<()> {
+    let result = Command::new("systemctl")
+        .arg("stop")
+        .arg(vm_uuid.to_string() + ".service")
+        .output()?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "Could not reload systemctl daemon:\n{:?}\n{:?}",
+            String::from_utf8(result.stdout)
+                .unwrap_or("Could not grab stdout from creation script.".to_string()),
+            String::from_utf8(result.stderr)
+                .unwrap_or("Could not grab stderr from creation script.".to_string()),
+        ));
+    }
+    let result = Command::new("systemctl")
+        .arg("disable")
+        .arg(vm_uuid.to_string() + ".service")
+        .output()?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "Could not reload systemctl daemon:\n{:?}\n{:?}",
+            String::from_utf8(result.stdout)
+                .unwrap_or("Could not grab stdout from creation script.".to_string()),
+            String::from_utf8(result.stderr)
+                .unwrap_or("Could not grab stderr from creation script.".to_string()),
+        ));
+    }
+    Ok(())
+}
+
+fn systemctl_reload() -> Result<()> {
+    let result = Command::new("systemctl").arg("daemon-reload").output()?;
+    if !result.status.success() {
+        return Err(anyhow!(
+            "Could not reload systemctl daemon:\n{:?}\n{:?}",
+            String::from_utf8(result.stdout)
+                .unwrap_or("Could not grab stdout from creation script.".to_string()),
+            String::from_utf8(result.stderr)
+                .unwrap_or("Could not grab stderr from creation script.".to_string()),
+        ));
+    }
+    Ok(())
 }
 
 fn download_and_check_sha(url: &str, sha: &str) -> Result<()> {
