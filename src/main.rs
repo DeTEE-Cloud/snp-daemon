@@ -7,29 +7,12 @@ use crate::config::Config;
 use crate::state::NewVMRequest;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::from_file("prod_setting/config1.yaml")?;
+    let args: Vec<String> = std::env::args().collect();
+    let config = Config::from_file(crate::constants::DAEMON_CONFIG_PATH)?;
     let mut res = state::Resources::new(&config.volumes);
-    // println!("{:#?}", config);
-
-    // let config = Config::from_file("test_data/config2.yaml")?;
-    // println!("{:#?}", config);
-    // let config = Config::from_file("test_data/config3.yaml")?;
-    // println!("{:#?}", config);
-    // let config = Config::from_file("test_data/config4.yaml")?;
-    // println!("{:#?}", config);
-    // let config = Config::from_file("test_data/config5.yaml")?;
-    // println!("{:#?}", config);
-    let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req3.yaml")?;
-    // println!("{:#?}", new_vm_req);
-    
-    // let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req2.yaml")?;
-    // println!("{:#?}", new_vm_req);
-    // let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req3.yaml")?;
-    // println!("{:#?}", new_vm_req);
-    // let new_vm_req = NewVMRequest::from_file("test_data/new_vm_req4.yaml")?;
-    // println!("{:#?}", new_vm_req);
+    let new_vm_req = NewVMRequest::from_file(&args[1])?;
     let vm = state::VM::new(new_vm_req, &config, &mut res);
-    println!("vm: {:#?}", vm);
-    println!("{:?}", vm.unwrap().start());
+    println!("Got VM: {:#?}", vm);
+    println!("Starting VM... \n{:?}", vm.unwrap().start());
     Ok(())
 }

@@ -149,7 +149,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "daemon"
+name = "detee-snp-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",

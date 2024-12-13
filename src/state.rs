@@ -38,7 +38,7 @@ impl Resources {
                 available_gb: config_vol.max_reservation_gb,
             });
         }
-        Resources {
+        let mut res = Resources {
             reserved_vcpus: 0,
             reserved_memory: 0,
             reserved_ports: HashSet::new(),
@@ -46,7 +46,9 @@ impl Resources {
             reserved_ips: HashSet::new(),
             reserved_if_names: HashSet::new(),
             boot_files: HashSet::new(),
-        }
+        };
+        res.scan_boot_files().unwrap();
+        res
     }
 
     fn available_storage_pool(&mut self, required_gb: usize) -> Option<String> {
@@ -319,9 +321,7 @@ pub struct VM {
     // currently hardcoded to EPYC-v4
     // cpu_type: String,
     vcpus: usize,
-    // memory in MB
     memory_mb: usize,
-    // disk size in GB
     disk_size_gb: usize,
     kernel_sha: String,
     dtrfs_sha: String,
@@ -510,7 +510,7 @@ impl VM {
         for nic in self.nics.iter() {
             for ip in nic.ips.iter() {
                 ip_string += &format!(
-                    "detee_net_eth{}={}_{}_{}",
+                    "detee_net_eth{}={}_{}_{} ",
                     i, ip.address, ip.mask, ip.gateway
                 );
             }
@@ -527,12 +527,14 @@ impl VM {
         let mut i = 0;
         for nic in self.nics.iter() {
             let mut interface = String::new();
-            interface += &format!("NETWORK_INTERFACE_{}={}", i, nic.if_config.if_type());
+            interface += &format!(r#"export NETWORK_INTERFACE_{}="{}"#, i, nic.if_config.if_type());
             // device is currently ignored in case of NAT cause we assume QEMU userspace NAT
             if let Some(vtap_name) = nic.if_config.vtap_name() {
                 interface += &format!("_{}_{}", nic.if_config.device_name(), vtap_name);
             }
-            vars += &format!("{}\n", interface);
+            interface += r#"""#;
+            vars += &format!(r#"{}"#, interface);
+            vars += "\n";
             i += 1;
         }
 
@@ -541,17 +543,32 @@ impl VM {
             ports += &format!("{}:{} ", port.0, port.1);
         }
         if ports != "" {
-            vars += &format!("NAT_PORT_FW={}", ports.trim_end());
+            vars += &format!(r#"NAT_PORT_FW="{}""#, ports.trim_end());
+            vars += "\n";
         }
 
-        vars += &format!("KERNEL={}\n", VM_BOOT_DIR.to_string() + &self.kernel_sha);
-        vars += &format!("INITRD={}\n", VM_BOOT_DIR.to_string() + &self.dtrfs_sha);
-        vars += &format!("PARAMS={}\n", self.kernel_params());
-        vars += &format!("CPU_TYPE={}\n", QEMU_VM_CPU_TYPE);
-        vars += &format!("VCPUS={}\n", self.vcpus);
-        vars += &format!("MEMORY={}MB\n", self.memory_mb);
-        vars += &format!("MAX_MEMORY={}MB\n", self.memory_mb + 256);
-        vars += &format!("DISK={}\n", self.disk_path());
+        vars += &format!(
+            r#"export KERNEL="{}""#,
+            VM_BOOT_DIR.to_string() + &self.kernel_sha
+        );
+        vars += "\n";
+        vars += &format!(
+            r#"export INITRD="{}""#,
+            VM_BOOT_DIR.to_string() + &self.dtrfs_sha
+        );
+        vars += "\n";
+        vars += &format!(r#"export PARAMS="{}""#, self.kernel_params());
+        vars += "\n";
+        vars += &format!(r#"export CPU_TYPE="{}""#, QEMU_VM_CPU_TYPE);
+        vars += "\n";
+        vars += &format!(r#"export VCPUS="{}""#, self.vcpus);
+        vars += "\n";
+        vars += &format!(r#"export MEMORY="{}M""#, self.memory_mb);
+        vars += "\n";
+        vars += &format!(r#"export MAX_MEMORY="{}M""#, self.memory_mb + 256);
+        vars += "\n";
+        vars += &format!(r#"export DISK="{}""#, self.disk_path());
+        vars += "\n";
 
         let mut file = File::create(VM_CONFIG_DIR.to_string() + &self.uuid)?;
         file.write_all(vars.as_bytes())?;
@@ -600,8 +617,7 @@ impl VM {
         contents += &format!("[Install]\n");
         contents += &format!("WantedBy=multi-user.target\n");
 
-        let mut file =
-            File::create("/tmp/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
+        let mut file = File::create("/etc/systemd/system/".to_string() + &self.uuid + ".service")?;
         file.write_all(contents.as_bytes())?;
         Ok(())
     }
