@@ -35,7 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let path = entry.path();
         if path.is_file() {
             let vm_id = path.file_name().unwrap().to_str().unwrap();
-            let content = std::fs::read_to_string(crate::constants::VM_CONFIG_DIR.to_string() + vm_id + ".yaml")?;
+            let content = std::fs::read_to_string(
+                crate::constants::VM_CONFIG_DIR.to_string() + vm_id + ".yaml",
+            )?;
             let vm: crate::state::VM = serde_yaml::from_str(&content)?;
             vm.delete(&mut res)?;
             println!("deleted vm {}", vm.uuid);
@@ -46,14 +48,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let entry = entry?;
         let path = entry.path();
         if path.is_file() {
-            let new_vm_req = UpdateVMReq::from_file(path.to_str().unwrap())?;
-            let content = std::fs::read_to_string(crate::constants::VM_CONFIG_DIR.to_string() + &new_vm_req.uuid + ".yaml")?;
+            let update_vm_req = UpdateVMReq::from_file(path.to_str().unwrap())?;
+            let content = std::fs::read_to_string(
+                crate::constants::VM_CONFIG_DIR.to_string() + &update_vm_req.uuid + ".yaml",
+            )?;
             let mut vm: crate::state::VM = serde_yaml::from_str(&content)?;
-            vm.update(new_vm_req, &config, &mut res).unwrap();
+            vm.update(update_vm_req, &config, &mut res).unwrap();
             println!("updated vm {}", vm.uuid);
         }
     }
-
 
     Ok(())
 }
