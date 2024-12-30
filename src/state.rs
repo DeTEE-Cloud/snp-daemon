@@ -1,32 +1,28 @@
 #![allow(dead_code)]
-use crate::config::Config;
-use crate::constants::*;
-use anyhow::anyhow;
-use anyhow::Result;
-use serde::Deserialize;
-use serde::Serialize;
+use crate::{config::Config, constants::*, grpc::brain};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::collections::HashSet;
-use std::fs;
-use std::fs::remove_file;
-use std::fs::File;
-use std::io::Read;
-use std::io::Write;
-use std::net::{Ipv4Addr, Ipv6Addr};
-use std::path::Path;
-use std::process::Command;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    fs::{remove_file, File},
+    io::{Read, Write},
+    path::Path,
+    process::Command,
+};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Resources {
-    existing_vms: HashSet<String>,
+    pub existing_vms: HashSet<String>,
     // QEMU does not support MHz limiation
-    reserved_vcpus: usize,
-    reserved_memory: usize,
-    reserved_ports: HashSet<u16>,
-    reserved_storage: HashMap<String, usize>,
-    reserved_ips: HashSet<String>,
-    reserved_if_names: HashSet<String>,
+    pub reserved_vcpus: usize,
+    pub reserved_memory: usize,
+    pub reserved_ports: HashSet<u16>,
+    pub reserved_storage: HashMap<String, usize>,
+    pub reserved_ipv4: HashSet<String>,
+    pub reserved_ipv6: HashSet<String>,
+    pub reserved_if_names: HashSet<String>,
     // sha256sum -> absolute path
     boot_files: HashSet<String>,
 }
@@ -60,7 +56,8 @@ impl Resources {
             reserved_memory: 0,
             reserved_ports: HashSet::new(),
             reserved_storage: HashMap::new(),
-            reserved_ips: HashSet::new(),
+            reserved_ipv4: HashSet::new(),
+            reserved_ipv6: HashSet::new(),
             reserved_if_names: HashSet::new(),
             boot_files: HashSet::new(),
         };
@@ -111,11 +108,8 @@ impl Resources {
     fn available_if_name(&mut self) -> String {
         use rand::{distributions::Alphanumeric, Rng};
         loop {
-            let mut interface_name: String = rand::thread_rng()
-                .sample_iter(&Alphanumeric)
-                .take(9)
-                .map(char::from)
-                .collect();
+            let mut interface_name: String =
+                rand::thread_rng().sample_iter(&Alphanumeric).take(9).map(char::from).collect();
             interface_name = "detee".to_string() + &interface_name;
             if !self.reserved_if_names.contains(&interface_name) {
                 return interface_name;
@@ -123,13 +117,15 @@ impl Resources {
         }
     }
 
-    fn available_ipv4(&mut self, config: &Config) -> Option<VMNIC> {
-        for nic in config.network_interfaces.iter() {
-            for range in nic.ipv4.iter() {
-                for ip in range.subnet.iter().skip(1) {
-                    if !range.reserved_addrs.contains(&ip.address())
-                        && !self.reserved_ips.contains(&ip.address().to_string())
-                        && ip.address() != range.gateway
+    fn available_ipv4(&mut self, nics: &Vec<crate::config::Interface>) -> Option<VMNIC> {
+        for nic in nics.iter() {
+            for range in nic.ipv4_ranges.iter() {
+                let first_ip = range.first_ip.to_bits();
+                let last_ip = range.last_ip.to_bits();
+                for ip in first_ip..last_ip + 1 {
+                    let ip_addr = std::net::Ipv4Addr::from_bits(ip);
+                    if !self.reserved_ipv4.contains(&ip_addr.to_string())
+                        && ip_addr != range.gateway
                     {
                         let if_config = match nic.driver {
                             crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
@@ -140,14 +136,14 @@ impl Resources {
                                 name: self.available_if_name(),
                                 device: nic.device.clone(),
                             },
-                            crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
-                                device: nic.device.clone(),
-                            },
+                            crate::config::InterfaceType::Bridge => {
+                                InterfaceConfig::Bridge { device: nic.device.clone() }
+                            }
                         };
                         let mut ips = Vec::new();
                         ips.push(IPConfig {
-                            address: ip.address().to_string(),
-                            mask: calc_ipv4_netmask(ip.address(), range.gateway),
+                            address: ip_addr.to_string(),
+                            mask: range.netmask.clone(),
                             gateway: range.gateway.to_string(),
                         });
                         return Some(VMNIC { if_config, ips });
@@ -158,13 +154,15 @@ impl Resources {
         None
     }
 
-    fn available_ipv6(&mut self, config: &Config) -> Option<VMNIC> {
-        for nic in config.network_interfaces.iter() {
-            for range in nic.ipv6.iter() {
-                for ip in range.subnet.iter().skip(1) {
-                    if !range.reserved_addrs.contains(&ip.address())
-                        && !self.reserved_ips.contains(&ip.address().to_string())
-                        && ip.address() != range.gateway
+    fn available_ipv6(&mut self, nics: &Vec<crate::config::Interface>) -> Option<VMNIC> {
+        for nic in nics.iter() {
+            for range in nic.ipv6_ranges.iter() {
+                let first_ip = range.first_ip.to_bits();
+                let last_ip = range.last_ip.to_bits();
+                for ip in first_ip..last_ip + 1 {
+                    let ip_addr = std::net::Ipv6Addr::from_bits(ip);
+                    if !self.reserved_ipv6.contains(&ip_addr.to_string())
+                        && ip_addr != range.gateway
                     {
                         let if_config = match nic.driver {
                             crate::config::InterfaceType::MACVTAP => InterfaceConfig::MACVTAP {
@@ -175,14 +173,14 @@ impl Resources {
                                 name: self.available_if_name(),
                                 device: nic.device.clone(),
                             },
-                            crate::config::InterfaceType::Bridge => InterfaceConfig::Bridge {
-                                device: nic.device.clone(),
-                            },
+                            crate::config::InterfaceType::Bridge => {
+                                InterfaceConfig::Bridge { device: nic.device.clone() }
+                            }
                         };
                         let mut ips = Vec::new();
                         ips.push(IPConfig {
-                            address: ip.address().to_string(),
-                            mask: calc_ipv6_netmask(ip.address(), range.gateway),
+                            address: ip_addr.to_string(),
+                            mask: range.netmask.clone(),
                             gateway: range.gateway.to_string(),
                         });
                         return Some(VMNIC { if_config, ips });
@@ -213,7 +211,7 @@ impl Resources {
         Ok(())
     }
 
-    fn download_boot_file(&mut self, url: String, sha: String) -> Result<()> {
+    fn find_or_download_file(&mut self, url: String, sha: String) -> Result<()> {
         if !self.boot_files.contains(&sha) {
             download_and_check_sha(&url, &sha)?;
         }
@@ -230,7 +228,14 @@ impl Resources {
                 self.reserved_if_names.insert(vtap);
             }
             for ip in nic.ips.iter() {
-                self.reserved_ips.insert(ip.address.clone());
+                if let Ok(ip_address) = ip.address.parse::<std::net::IpAddr>() {
+                    if ip_address.is_ipv4() {
+                        self.reserved_ipv4.insert(ip.address.clone());
+                    }
+                    if ip_address.is_ipv6() {
+                        self.reserved_ipv6.insert(ip.address.clone());
+                    }
+                }
             }
         }
         for (host_port, _) in vm.fw_ports.iter() {
@@ -253,15 +258,20 @@ impl Resources {
                 self.reserved_if_names.remove(&vtap);
             }
             for ip in nic.ips.iter() {
-                self.reserved_ips.remove(&ip.address.clone());
+                if let Ok(ip_address) = ip.address.parse::<std::net::IpAddr>() {
+                    if ip_address.is_ipv4() {
+                        self.reserved_ipv4.remove(&ip.address);
+                    }
+                    if ip_address.is_ipv6() {
+                        self.reserved_ipv6.remove(&ip.address);
+                    }
+                }
             }
         }
         for (host_port, _) in vm.fw_ports.iter() {
             self.reserved_ports.remove(host_port);
         }
-        self.reserved_storage
-            .entry(vm.storage_dir.clone())
-            .and_modify(|gb| *gb -= vm.disk_size_gb);
+        self.reserved_storage.entry(vm.storage_dir.clone()).and_modify(|gb| *gb -= vm.disk_size_gb);
         let _ = self.save_to_disk();
     }
 }
@@ -333,12 +343,6 @@ pub struct VMNIC {
     ips: Vec<IPConfig>,
 }
 
-impl VMNIC {
-    fn new() -> VMNIC {
-        todo!("implement this here to improve code elegance of resource reservation");
-    }
-}
-
 #[derive(Serialize, Deserialize, Debug)]
 pub struct VM {
     pub uuid: String,
@@ -354,6 +358,35 @@ pub struct VM {
     kernel_sha: String,
     dtrfs_sha: String,
     storage_dir: String,
+}
+
+impl Into<brain::NewVmResp> for VM {
+    fn into(self) -> brain::NewVmResp {
+        let mut nic_index: u32 = 0;
+        let mut ips: Vec<brain::NewVmRespIp> = Vec::new();
+        if self.fw_ports.len() > 0 {
+            nic_index += 1;
+        }
+        // TODO: when brain supports multiple IPs per VM, fix this
+        for nic in self.nics {
+            for ip in nic.ips {
+                ips.push(brain::NewVmRespIp {
+                    nic_index,
+                    address: ip.address,
+                    mask: ip.mask,
+                    gateway: ip.gateway,
+                });
+            }
+            nic_index += 1;
+        }
+        brain::NewVmResp {
+            uuid: self.uuid,
+            exposed_ports: self.fw_ports.iter().map(|(p, _)| *p as u32).collect(),
+            ips,
+            ovmf_hash: crate::constants::OVMF_HASH.to_string(),
+            error: "".to_string(),
+        }
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -373,11 +406,23 @@ pub struct NewVMRequest {
     dtrfs_sha: String,
 }
 
-impl NewVMRequest {
-    pub fn from_file(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let content = std::fs::read_to_string(path)?;
-        let request: NewVMRequest = serde_yaml::from_str(&content)?;
-        Ok(request)
+impl From<brain::NewVmReq> for NewVMRequest {
+    fn from(req: brain::NewVmReq) -> Self {
+        Self {
+            uuid: req.uuid,
+            hostname: req.hostname,
+            admin_key: req.admin_pubkey,
+            extra_ports: req.extra_ports.iter().map(|&port| port as u16).collect(),
+            public_ipv4: req.public_ipv4,
+            public_ipv6: req.public_ipv6,
+            disk_size_gb: req.disk_size_gb as usize,
+            vcpus: req.vcpus as usize,
+            memory_mb: req.memory_mb as usize,
+            kernel_url: req.kernel_url,
+            kernel_sha: req.kernel_sha,
+            dtrfs_url: req.dtrfs_url,
+            dtrfs_sha: req.dtrfs_sha,
+        }
     }
 }
 
@@ -394,17 +439,9 @@ pub struct UpdateVMReq {
     dtrfs_sha: String,
 }
 
-impl UpdateVMReq {
-    pub fn from_file(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let content = std::fs::read_to_string(path)?;
-        let request: UpdateVMReq = serde_yaml::from_str(&content)?;
-        Ok(request)
-    }
-}
-
 #[derive(Debug)]
 pub enum VMCreationErrors {
-    VMAlreadyExists,
+    VMAlreadyExists(VM),
     NATandIPv4Conflict,
     TooManyCores,
     NotEnoughPorts,
@@ -426,7 +463,11 @@ impl VM {
         res: &mut Resources,
     ) -> Result<Self, VMCreationErrors> {
         if res.existing_vms.contains(&req.uuid) {
-            return Err(VMCreationErrors::VMAlreadyExists);
+            let content = std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &req.uuid + ".yaml")
+                .map_err(|e| VMCreationErrors::ServerDiskError(e.to_string()))?;
+            let vm: crate::state::VM = serde_yaml::from_str(&content)
+                .map_err(|e| VMCreationErrors::ServerDiskError(e.to_string()))?;
+            return Err(VMCreationErrors::VMAlreadyExists(vm));
         }
         if req.extra_ports.len() > 0 && req.public_ipv4 {
             return Err(VMCreationErrors::NATandIPv4Conflict);
@@ -444,12 +485,20 @@ impl VM {
             return Err(VMCreationErrors::DiskTooSmall);
         }
 
-        if let Err(kernel_err) = res.download_boot_file(req.kernel_url, req.kernel_sha.clone()) {
+        if let Err(ovmf_err) = res.find_or_download_file(
+            crate::constants::OVMF_URL.to_string(),
+            crate::constants::OVMF_HASH.to_string(),
+        ) {
+            return Err(VMCreationErrors::BootFileError(format!(
+                "Could not get OVMF: {ovmf_err:?}"
+            )));
+        };
+        if let Err(kernel_err) = res.find_or_download_file(req.kernel_url, req.kernel_sha.clone()) {
             return Err(VMCreationErrors::BootFileError(format!(
                 "Could not get kernel: {kernel_err:?}"
             )));
         };
-        if let Err(dtrfs_err) = res.download_boot_file(req.dtrfs_url, req.dtrfs_sha.clone()) {
+        if let Err(dtrfs_err) = res.find_or_download_file(req.dtrfs_url, req.dtrfs_sha.clone()) {
             return Err(VMCreationErrors::BootFileError(format!(
                 "Could not get dtrfs: {dtrfs_err:?}"
             )));
@@ -457,13 +506,13 @@ impl VM {
 
         let mut vm_nics = Vec::new();
         if req.public_ipv4 {
-            match res.available_ipv4(config) {
+            match res.available_ipv4(&config.network_interfaces) {
                 Some(vmnic) => vm_nics.push(vmnic),
                 None => return Err(VMCreationErrors::IPv4NotAvailable),
             }
         }
         if req.public_ipv6 {
-            match res.available_ipv6(config) {
+            match res.available_ipv6(&config.network_interfaces) {
                 Some(mut vmnic) => {
                     if let Some(mut existing_vmnic) = vm_nics.pop() {
                         if vmnic.if_config.device_name() == existing_vmnic.if_config.device_name() {
@@ -478,7 +527,7 @@ impl VM {
                     }
                 }
                 None => {
-                    return Err(VMCreationErrors::IPv4NotAvailable);
+                    return Err(VMCreationErrors::IPv6NotAvailable);
                 }
             }
         }
@@ -532,18 +581,12 @@ impl VM {
             return Err(VMCreationErrors::TooManyCores);
         }
         if config.max_vcpu_reservation
-            < res
-                .reserved_vcpus
-                .saturating_sub(self.vcpus)
-                .saturating_add(req.vcpus)
+            < res.reserved_vcpus.saturating_sub(self.vcpus).saturating_add(req.vcpus)
         {
             return Err(VMCreationErrors::NotEnoughCPU);
         }
         if config.max_mem_reservation_mb
-            < res
-                .reserved_memory
-                .saturating_sub(self.memory_mb)
-                .saturating_add(req.memory_mb)
+            < res.reserved_memory.saturating_sub(self.memory_mb).saturating_add(req.memory_mb)
         {
             return Err(VMCreationErrors::NotEnoughMemory);
         }
@@ -558,12 +601,14 @@ impl VM {
                 ));
             }
 
-            if let Err(kern_err) = res.download_boot_file(req.kernel_url, req.kernel_sha.clone()) {
+            if let Err(kern_err) = res.find_or_download_file(req.kernel_url, req.kernel_sha.clone())
+            {
                 return Err(VMCreationErrors::BootFileError(format!(
                     "Could not get kernel: {kern_err:?}"
                 )));
             };
-            if let Err(dtrfs_err) = res.download_boot_file(req.dtrfs_url, req.dtrfs_sha.clone()) {
+            if let Err(dtrfs_err) = res.find_or_download_file(req.dtrfs_url, req.dtrfs_sha.clone())
+            {
                 return Err(VMCreationErrors::BootFileError(format!(
                     "Could not get dtrfs: {dtrfs_err:?}"
                 )));
@@ -578,12 +623,10 @@ impl VM {
         res.reserved_memory = res.reserved_memory.saturating_sub(self.memory_mb);
         res.reserved_vcpus = res.reserved_vcpus.saturating_add(req.vcpus);
         res.reserved_vcpus = res.reserved_vcpus.saturating_sub(self.vcpus);
-        res.reserved_storage
-            .entry(self.storage_dir.clone())
-            .and_modify(|gb| {
-                *gb = gb.saturating_add(req.disk_size_gb);
-                *gb = gb.saturating_sub(self.disk_size_gb);
-            });
+        res.reserved_storage.entry(self.storage_dir.clone()).and_modify(|gb| {
+            *gb = gb.saturating_add(req.disk_size_gb);
+            *gb = gb.saturating_sub(self.disk_size_gb);
+        });
         let _ = res.save_to_disk();
 
         self.memory_mb = req.memory_mb;
@@ -645,28 +688,25 @@ impl VM {
         dir + &self.uuid + ".qcow2"
     }
 
+    // If you change this here, you also have to change it in the CLI.
+    // The kernel params must match on both daemon and CLI to build the measurement.
     pub fn kernel_params(&self) -> String {
         let mut ip_string = String::new();
         let mut i = 0;
         if self.fw_ports.len() > 0 {
-            ip_string += &format!(
-                "detee_net_eth{}={}_{}_{} ",
-                i, "10.0.2.15", "24", "10.0.2.2"
-            );
+            ip_string += &format!("detee_net_eth{}={}_{}_{} ", i, "10.0.2.15", "24", "10.0.2.2");
             i += 1;
         }
         for nic in self.nics.iter() {
             for ip in nic.ips.iter() {
-                ip_string += &format!(
-                    "detee_net_eth{}={}_{}_{} ",
-                    i, ip.address, ip.mask, ip.gateway
-                );
+                ip_string +=
+                    &format!("detee_net_eth{}={}_{}_{} ", i, ip.address, ip.mask, ip.gateway);
             }
             i += 1;
         }
-        let admin_key = format!("detee_admin={}", self.admin_key);
+        let admin_key = format!("detee_admin={} ", self.admin_key);
         let hostname = format!("detee_name={}", self.hostname);
-        format!("{} {} {}", ip_string, admin_key, hostname)
+        format!("{}{}{}", ip_string, admin_key, hostname)
     }
 
     fn write_config(&self) -> Result<()> {
@@ -686,11 +726,7 @@ impl VM {
         let mut i = 0;
         for nic in self.nics.iter() {
             let mut interface = String::new();
-            interface += &format!(
-                r#"export NETWORK_INTERFACE_{}="{}"#,
-                i,
-                nic.if_config.if_type()
-            );
+            interface += &format!(r#"export NETWORK_INTERFACE_{}="{}"#, i, nic.if_config.if_type());
             // device is currently ignored in case of NAT cause we assume QEMU userspace NAT
             if let Some(vtap_name) = nic.if_config.vtap_name() {
                 interface += &format!("_{}_{}", nic.if_config.device_name(), vtap_name);
@@ -711,15 +747,9 @@ impl VM {
             vars += "export NETWORK_INTERFACE_0000=NAT\n";
         }
 
-        vars += &format!(
-            r#"export KERNEL="{}""#,
-            VM_BOOT_DIR.to_string() + &self.kernel_sha
-        );
+        vars += &format!(r#"export KERNEL="{}""#, VM_BOOT_DIR.to_string() + &self.kernel_sha);
         vars += "\n";
-        vars += &format!(
-            r#"export INITRD="{}""#,
-            VM_BOOT_DIR.to_string() + &self.dtrfs_sha
-        );
+        vars += &format!(r#"export INITRD="{}""#, VM_BOOT_DIR.to_string() + &self.dtrfs_sha);
         vars += "\n";
         vars += &format!(r#"export PARAMS="{}""#, self.kernel_params());
         vars += "\n";
@@ -747,11 +777,7 @@ impl VM {
     fn delete_vtap_interfaces(&self) -> Result<()> {
         for nic in self.nics.iter() {
             if let Some(name) = nic.if_config.vtap_name() {
-                let result = Command::new("ip")
-                    .arg("link")
-                    .arg("del")
-                    .arg(&name)
-                    .output()?;
+                let result = Command::new("ip").arg("link").arg("del").arg(&name).output()?;
                 if !result.status.success() {
                     return Err(anyhow!(
                         "Could not delete vtap interface {:?}:\n{:?}\n{:?}",
@@ -794,10 +820,7 @@ impl VM {
 
     fn create_disk(&self) -> Result<()> {
         if std::path::Path::new(&self.disk_path()).exists() {
-            return Err(anyhow!(
-                "Could not create {}. The file already exists.",
-                self.disk_path()
-            ));
+            return Err(anyhow!("Could not create {}. The file already exists.", self.disk_path()));
         }
 
         let result = Command::new("qemu-img")
@@ -844,10 +867,8 @@ impl VM {
 }
 
 fn systemctl_start_and_enable(vm_uuid: &str) -> Result<()> {
-    let result = Command::new("systemctl")
-        .arg("start")
-        .arg(vm_uuid.to_string() + ".service")
-        .output()?;
+    let result =
+        Command::new("systemctl").arg("start").arg(vm_uuid.to_string() + ".service").output()?;
     if !result.status.success() {
         return Err(anyhow!(
             "Could not reload systemctl daemon:\n{:?}\n{:?}",
@@ -857,10 +878,8 @@ fn systemctl_start_and_enable(vm_uuid: &str) -> Result<()> {
                 .unwrap_or("Could not grab stderr from creation script.".to_string()),
         ));
     }
-    let result = Command::new("systemctl")
-        .arg("enable")
-        .arg(vm_uuid.to_string() + ".service")
-        .output()?;
+    let result =
+        Command::new("systemctl").arg("enable").arg(vm_uuid.to_string() + ".service").output()?;
     if !result.status.success() {
         return Err(anyhow!(
             "Could not reload systemctl daemon:\n{:?}\n{:?}",
@@ -874,10 +893,8 @@ fn systemctl_start_and_enable(vm_uuid: &str) -> Result<()> {
 }
 
 fn systemctl_stop_and_disable(vm_uuid: &str) -> Result<()> {
-    let result = Command::new("systemctl")
-        .arg("stop")
-        .arg(vm_uuid.to_string() + ".service")
-        .output()?;
+    let result =
+        Command::new("systemctl").arg("stop").arg(vm_uuid.to_string() + ".service").output()?;
     if !result.status.success() {
         return Err(anyhow!(
             "Could not reload systemctl daemon:\n{:?}\n{:?}",
@@ -887,10 +904,8 @@ fn systemctl_stop_and_disable(vm_uuid: &str) -> Result<()> {
                 .unwrap_or("Could not grab stderr from creation script.".to_string()),
         ));
     }
-    let result = Command::new("systemctl")
-        .arg("disable")
-        .arg(vm_uuid.to_string() + ".service")
-        .output()?;
+    let result =
+        Command::new("systemctl").arg("disable").arg(vm_uuid.to_string() + ".service").output()?;
     if !result.status.success() {
         return Err(anyhow!(
             "Could not reload systemctl daemon:\n{:?}\n{:?}",
@@ -919,9 +934,7 @@ fn systemctl_reload() -> Result<()> {
 
 fn download_and_check_sha(url: &str, sha: &str) -> Result<()> {
     use reqwest::blocking::get;
-    use std::fs::File;
-    use std::io::copy;
-    use std::path::Path;
+    use std::{fs::File, io::copy, path::Path};
     let save_path = VM_BOOT_DIR.to_string() + sha;
     let response = get(url)?;
     if !response.status().is_success() {
@@ -957,42 +970,4 @@ fn compute_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
     }
     let result = hasher.finalize();
     Ok(format!("{:x}", result))
-}
-
-fn calc_ipv4_netmask(ip: Ipv4Addr, gateway: Ipv4Addr) -> String {
-    // Convert the IPs to u32 for easier bit manipulation
-    let ip_u32 = u32::from(ip);
-    let gateway_u32 = u32::from(gateway);
-
-    // Find the smallest common prefix
-    let mut prefix_len = 0;
-    for i in 1..=32 {
-        if (ip_u32 >> (32 - i)) == (gateway_u32 >> (32 - i)) {
-            prefix_len = i;
-        } else {
-            break;
-        }
-    }
-
-    // Return the mask as a string
-    prefix_len.to_string()
-}
-
-fn calc_ipv6_netmask(ip: Ipv6Addr, gateway: Ipv6Addr) -> String {
-    // Convert the IPs to u128 for easier bit manipulation
-    let ip_u128 = u128::from(ip);
-    let gateway_u128 = u128::from(gateway);
-
-    // Find the smallest common prefix
-    let mut prefix_len = 0;
-    for i in 1..=128 {
-        if (ip_u128 >> (128 - i)) == (gateway_u128 >> (128 - i)) {
-            prefix_len = i;
-        } else {
-            break;
-        }
-    }
-
-    // Return the mask as a string
-    prefix_len.to_string()
 }

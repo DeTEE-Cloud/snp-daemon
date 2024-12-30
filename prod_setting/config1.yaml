@@ -1,25 +1,24 @@
+brain_url: "http://164.92.249.180:31337"
 max_cores_per_vm: 4
 max_vcpu_reservation: 8
 max_mem_reservation_mb: 25000
 network_interfaces:
   - driver: "MACVTAP"
     device: "eno8303"
-    ipv4:
-      - subnet: "173.234.136.152/29"
+    ipv4_ranges:
+      - first_ip: "173.234.136.154"
+        last_ip: "173.234.136.155"
+        netmask: "27"
         gateway: "173.234.136.158"
-        reserved_addrs:
-          - "173.234.136.153"
-          - "173.234.136.156"
-          - "173.234.136.157"
-          - "173.234.136.158"
-      - subnet: "173.234.137.16/31"
+      - first_ip: "173.234.137.17"
+        last_ip: "173.234.137.17"
+        netmask: "27"
         gateway: "173.234.137.30"
-        reserved_addrs:
-          - "173.234.137.16"
-    ipv6:
-      - subnet: "2a0d:3003:b666:a00c:2::/112"
+    ipv6_ranges:
+      - first_ip: "2a0d:3003:b666:a00c:0002:0000:0000:0011"
+        last_ip: "2a0d:3003:b666:a00c:0002:0000:0000:fffc"
+        netmask: "64"
         gateway: "2a0d:3003:b666:a00c::1"
-        reserved_addrs: []
 volumes:
   - path: "/opt/detee_vms/"
     max_reservation_gb: 200

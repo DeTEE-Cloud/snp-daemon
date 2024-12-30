@@ -1,4 +1,5 @@
 #!/bin/bash
+OVMF_PATH="/var/lib/detee/boot/0346619257269b9a61ee003e197d521b8e2283483070d163a34940d6a1d40d76";
 
 [[ -z "$VM_UUID" ]] && {
   echo "Environment variable VM_UUID is not set."
@@ -65,7 +66,7 @@ qemu-system-x86_64 $qemu_device_params \
     -machine q35,confidential-guest-support=sev0,memory-backend=ram1 \
     -smp $VCPUS,maxcpus=$VCPUS \
     -m $MEMORY,slots=5,maxmem=$MAX_MEMORY \
-    -no-reboot -bios /usr/share/edk2/ovmf/OVMF.amdsev.fd \
+    -no-reboot -bios "$OVMF_PATH" \
     -drive file=${DISK},if=none,id=disk0,format=qcow2 \
     -device virtio-blk-pci,drive=disk0 \
     -object memory-backend-memfd,id=ram1,size=$MEMORY,share=true,prealloc=false \
