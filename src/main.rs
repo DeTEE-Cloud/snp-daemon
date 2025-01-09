@@ -16,6 +16,8 @@ use tokio::{
 struct VMHandler {
     new_vm_req_chan: Receiver<brain::NewVmReq>,
     new_vm_resp_chan: Sender<brain::NewVmResp>,
+    update_vm_req_chan: Receiver<brain::UpdateVmReq>,
+    update_vm_resp_chan: Sender<brain::UpdateVmResp>,
     delete_vm_chan: Receiver<brain::DeleteVmReq>,
     resources_chan: Sender<brain::NodeResourceReq>,
     config: Config,
@@ -27,6 +29,8 @@ impl VMHandler {
     fn new(
         new_vm_req_chan: Receiver<brain::NewVmReq>,
         new_vm_resp_chan: Sender<brain::NewVmResp>,
+        update_vm_req_chan: Receiver<brain::UpdateVmReq>,
+        update_vm_resp_chan: Sender<brain::UpdateVmResp>,
         delete_vm_chan: Receiver<brain::DeleteVmReq>,
         resources_chan: Sender<brain::NodeResourceReq>,
     ) -> Self {
@@ -42,7 +46,16 @@ impl VMHandler {
                 state::Resources::new(&config.volumes)
             }
         };
-        Self { new_vm_req_chan, new_vm_resp_chan, delete_vm_chan, resources_chan, config, res }
+        Self {
+            new_vm_req_chan,
+            new_vm_resp_chan,
+            update_vm_req_chan,
+            update_vm_resp_chan,
+            delete_vm_chan,
+            resources_chan,
+            config,
+            res,
+        }
     }
 
     fn get_available_ips(&self) -> (u32, u32) {
@@ -133,6 +146,33 @@ impl VMHandler {
         }
     }
 
+    async fn handle_update_vm_req(&mut self, update_vm_req: brain::UpdateVmReq) -> Result<()> {
+        debug!("Processing update vm request: {update_vm_req:?}");
+        let vm_id = update_vm_req.uuid.clone();
+        let content =
+            std::fs::read_to_string(constants::VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
+        let mut vm: state::VM = serde_yaml::from_str(&content)?;
+        match vm.update(update_vm_req.into(), &self.config, &mut self.res) {
+            Ok(_) => {
+                info!("Succesfully updated VM {vm_id}");
+                let _ = self.update_vm_resp_chan.send(vm.into()).await;
+                self.send_node_resources().await;
+            }
+            Err(e) => {
+                debug!("Unable to update vm {vm_id} due to error: {e:?}");
+                let _ = self
+                    .update_vm_resp_chan
+                    .send(brain::UpdateVmResp {
+                        uuid: vm_id,
+                        error: format!("{e:?}"),
+                        ..Default::default()
+                    })
+                    .await;
+            }
+        };
+        Ok(())
+    }
+
     fn handle_delete_vm(&mut self, delete_vm_req: brain::DeleteVmReq) -> Result<()> {
         let vm_id = delete_vm_req.uuid;
         let content =
@@ -148,6 +188,11 @@ impl VMHandler {
             tokio::select! {
                 Some(new_vm_req) = self.new_vm_req_chan.recv() => {
                     self.handle_new_vm_req(new_vm_req).await;
+                }
+                Some(update_vm_req) = self.update_vm_req_chan.recv() => {
+                    if let Err(e) = self.handle_update_vm_req(update_vm_req).await {
+                        log::error!("Could not update vm: {e:?}");
+                    }
                 }
                 Some(delete_vm_req) = self.delete_vm_chan.recv() => {
                     let uuid = delete_vm_req.uuid.clone();
@@ -201,10 +246,19 @@ async fn main() {
     loop {
         let (newvm_tx, newvm_rx) = tokio::sync::mpsc::channel(6);
         let (confirm_vm_tx, confirm_vm_rx) = tokio::sync::mpsc::channel(6);
+        let (updatevm_tx, updatevm_rx) = tokio::sync::mpsc::channel(6);
+        let (confirm_updatevm_tx, confirm_updatevm_rx) = tokio::sync::mpsc::channel(6);
         let (delete_vm_tx, delete_vm_rx) = tokio::sync::mpsc::channel(6);
         let (resources_tx, resources_rx) = tokio::sync::mpsc::channel(6);
 
-        let mut vm_handler = VMHandler::new(newvm_rx, confirm_vm_tx, delete_vm_rx, resources_tx);
+        let mut vm_handler = VMHandler::new(
+            newvm_rx,
+            confirm_vm_tx,
+            updatevm_rx,
+            confirm_updatevm_tx,
+            delete_vm_rx,
+            resources_tx,
+        );
         let brain_url = vm_handler.config.brain_url.clone();
 
         info!("Trying to get VM Contracts from Brain to see if some Contracts got removed...");
@@ -222,6 +276,8 @@ async fn main() {
             brain_url,
             newvm_tx,
             confirm_vm_rx,
+            updatevm_tx,
+            confirm_updatevm_rx,
             delete_vm_tx,
             resources_rx,
         })

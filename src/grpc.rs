@@ -206,6 +206,8 @@ pub struct ConnectionData {
     pub brain_url: String,
     pub newvm_tx: Sender<NewVmReq>,
     pub confirm_vm_rx: Receiver<NewVmResp>,
+    pub updatevm_tx: Sender<UpdateVmReq>,
+    pub confirm_updatevm_rx: Receiver<UpdateVmResp>,
     pub delete_vm_tx: Sender<DeleteVmReq>,
     pub resources_rx: Receiver<NodeResourceReq>,
 }
@@ -217,6 +219,8 @@ pub async fn connect_and_run(cd: ConnectionData) -> Result<()> {
     register_node(client.clone()).await;
     streaming_tasks.spawn(listen_for_new_vm_reqs(client.clone(), cd.newvm_tx));
     streaming_tasks.spawn(send_newvm_resp(client.clone(), cd.confirm_vm_rx));
+    streaming_tasks.spawn(listen_for_update_vm_reqs(client.clone(), cd.updatevm_tx));
+    streaming_tasks.spawn(send_updatevm_resp(client.clone(), cd.confirm_updatevm_rx));
     streaming_tasks.spawn(listen_for_deleted_vms(client.clone(), cd.delete_vm_tx));
     streaming_tasks.spawn(send_node_resources(client.clone(), cd.resources_rx));
 

@@ -1,6 +1,11 @@
 #![allow(dead_code)]
-use crate::{config::Config, constants::*, grpc::brain};
+use crate::{
+    config::Config,
+    constants::*,
+    grpc::brain,
+};
 use anyhow::{anyhow, Result};
+use log::info;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -360,16 +365,18 @@ pub struct VM {
     storage_dir: String,
 }
 
-impl Into<brain::NewVmResp> for VM {
-    fn into(self) -> brain::NewVmResp {
-        let mut nic_index: u32 = 0;
-        let mut ips: Vec<brain::NewVmRespIp> = Vec::new();
-        if self.fw_ports.len() > 0 {
-            nic_index += 1;
-        }
+impl VM {
+    fn to_brain_vm_resp<T>(self, build_resp: impl FnOnce(brain::MeasurementArgs) -> T) -> T {
+        let mut nic_index: u32 = if self.fw_ports.is_empty() { 0 } else { 1 };
+        let mut ips = Vec::new();
+        let mut dtrfs_api_endpoint = String::new();
+
         // TODO: when brain supports multiple IPs per VM, fix this
         for nic in self.nics {
             for ip in nic.ips {
+                if ip.address.parse::<std::net::Ipv4Addr>().is_ok() {
+                    dtrfs_api_endpoint = ip.address.clone();
+                }
                 ips.push(brain::NewVmRespIp {
                     nic_index,
                     address: ip.address,
@@ -379,13 +386,43 @@ impl Into<brain::NewVmResp> for VM {
             }
             nic_index += 1;
         }
-        brain::NewVmResp {
-            uuid: self.uuid,
-            exposed_ports: self.fw_ports.iter().map(|(p, _)| *p as u32).collect(),
+
+        if !dtrfs_api_endpoint.is_empty() {
+            dtrfs_api_endpoint += ":22";
+        } else {
+            dtrfs_api_endpoint += &format!(":{}", self.fw_ports[0].0);
+        }
+
+        let args = brain::MeasurementArgs {
+            dtrfs_api_endpoint,
+            exposed_ports: self.fw_ports.iter().map(|(host_port, _)| *host_port as u32).collect(),
             ips,
             ovmf_hash: crate::constants::OVMF_HASH.to_string(),
+        };
+
+        build_resp(args)
+    }
+}
+
+impl Into<brain::NewVmResp> for VM {
+    fn into(self) -> brain::NewVmResp {
+        let uuid = self.uuid.clone();
+        self.to_brain_vm_resp(|args| brain::NewVmResp {
+            uuid,
+            args: Some(args),
             error: "".to_string(),
-        }
+        })
+    }
+}
+
+impl Into<brain::UpdateVmResp> for VM {
+    fn into(self) -> brain::UpdateVmResp {
+        let uuid = self.uuid.clone();
+        self.to_brain_vm_resp(|args| brain::UpdateVmResp {
+            uuid,
+            args: Some(args),
+            error: "".to_string(),
+        })
     }
 }
 
@@ -437,6 +474,21 @@ pub struct UpdateVMReq {
     kernel_sha: String,
     dtrfs_url: String,
     dtrfs_sha: String,
+}
+
+impl From<brain::UpdateVmReq> for UpdateVMReq {
+    fn from(req: brain::UpdateVmReq) -> Self {
+        Self {
+            uuid: req.uuid,
+            vcpus: req.vcpus as usize,
+            memory_mb: req.memory_mb as usize,
+            disk_size_gb: req.disk_size_gb as usize,
+            kernel_url: req.kernel_url,
+            kernel_sha: req.kernel_sha,
+            dtrfs_url: req.dtrfs_url,
+            dtrfs_sha: req.dtrfs_sha,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -613,7 +665,10 @@ impl VM {
                     "Could not get dtrfs: {dtrfs_err:?}"
                 )));
             };
-
+            info!(
+                "Kernel and DTRFS updated for VM: {}, kernel {}, dtrfs: {}",
+                self.uuid, req.kernel_sha, req.dtrfs_sha
+            );
             self.kernel_sha = req.kernel_sha;
             self.dtrfs_sha = req.dtrfs_sha;
         }

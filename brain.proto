@@ -24,6 +24,17 @@ message NodeResourceReq {
   uint32 max_ports_per_vm = 8;
 }
 
+message MeasurementArgs {
+  // this will be IP:Port of the dtrfs API
+  // actually not a measurement arg, but needed for the injector
+  string dtrfs_api_endpoint = 1;
+  repeated uint32 exposed_ports = 2;
+  string ovmf_hash = 5;
+  // This is needed to allow the CLI to build the kernel params from known data.
+  // The CLI will use the kernel params to get the measurement.
+  repeated NewVmRespIP ips = 6;
+}
+
 message NewVMReq {
   string uuid = 1; // UUID is empty when CLI sends request; brain sets UUID
   string hostname = 2;
@@ -41,20 +52,27 @@ message NewVMReq {
   string dtrfs_sha = 14;
 }
 
+message NewVMResp {
+  string uuid = 1;
+  string error = 2;
+  MeasurementArgs args = 3;
+}
+
 message UpdateVMReq {
   string uuid = 1;
-  uint32 disk_size_gb = 3;
-  uint32 vcpus = 4;
-  uint32 memory_mb = 5;
-  string kernel_url = 6;
-  string kernel_sha = 7;
-  string dtrfs_url = 8;
-  string dtrfs_sha = 9;
+  uint32 disk_size_gb = 2;
+  uint32 vcpus = 3;
+  uint32 memory_mb = 4;
+  string kernel_url = 5;
+  string kernel_sha = 6;
+  string dtrfs_url = 7;
+  string dtrfs_sha = 8;
 }
 
 message UpdateVMResp {
   string uuid = 1;
-  string error = 3;
+  string error = 2;
+  MeasurementArgs args = 3;
 }
 
 message VMContract {
@@ -87,16 +105,6 @@ message NewVmRespIP {
   string gateway = 4;
 }
 
-message NewVMResp {
-  string uuid = 1;
-  repeated uint32 exposed_ports = 2;
-  string ovmf_hash = 5;
-  // This is needed to allow the CLI to build the kernel params from known data.
-  // The CLI will use the kernel params to get the measurement.
-  repeated NewVmRespIP ips = 6;
-  string error = 7;
-}
-
 message DeleteVMReq {
   string uuid = 1;
 }
@@ -110,6 +118,7 @@ service BrainDaemonService {
   rpc ListVMContracts (ListVMContractsReq) returns (stream VMContract);
   rpc GetUpdateVMReq (NodePubkey) returns (stream UpdateVMReq);
   rpc SendUpdateVMResp (stream UpdateVMResp) returns (Empty);
+  //rpc GetMeasurementArgs (ListVMContractsReq) returns (stream MeasurementArgs);
 }
 
 message NodeFilters {
@@ -142,4 +151,5 @@ service BrainCliService {
   rpc GetOneNode (NodeFilters) returns (NodeListResp);
   rpc DeleteVM (DeleteVMReq) returns (Empty);
   rpc UpdateVM (UpdateVMReq) returns (UpdateVMResp);
+  //rpc GetMeasurementArgs (ListVMContractsReq) returns (MeasurementArgs);
 }
