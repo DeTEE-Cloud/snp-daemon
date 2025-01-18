@@ -1,9 +1,5 @@
 #![allow(dead_code)]
-use crate::{
-    config::Config,
-    constants::*,
-    grpc::brain,
-};
+use crate::{config::Config, global::*, grpc::snp_proto};
 use anyhow::{anyhow, Result};
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -366,7 +362,7 @@ pub struct VM {
 }
 
 impl VM {
-    fn to_brain_vm_resp<T>(self, build_resp: impl FnOnce(brain::MeasurementArgs) -> T) -> T {
+    fn to_grpc_response<T>(self, build_resp: impl FnOnce(snp_proto::MeasurementArgs) -> T) -> T {
         let mut nic_index: u32 = if self.fw_ports.is_empty() { 0 } else { 1 };
         let mut ips = Vec::new();
         let mut dtrfs_api_endpoint = String::new();
@@ -377,7 +373,7 @@ impl VM {
                 if ip.address.parse::<std::net::Ipv4Addr>().is_ok() {
                     dtrfs_api_endpoint = ip.address.clone();
                 }
-                ips.push(brain::NewVmRespIp {
+                ips.push(snp_proto::MeasurementIp {
                     nic_index,
                     address: ip.address,
                     mask: ip.mask,
@@ -390,24 +386,24 @@ impl VM {
         if !dtrfs_api_endpoint.is_empty() {
             dtrfs_api_endpoint += ":22";
         } else {
-            dtrfs_api_endpoint += &format!(":{}", self.fw_ports[0].0);
+            dtrfs_api_endpoint += &format!("{}:{}", IP_INFO.ip, self.fw_ports[0].0);
         }
 
-        let args = brain::MeasurementArgs {
+        let args = snp_proto::MeasurementArgs {
             dtrfs_api_endpoint,
             exposed_ports: self.fw_ports.iter().map(|(host_port, _)| *host_port as u32).collect(),
             ips,
-            ovmf_hash: crate::constants::OVMF_HASH.to_string(),
+            ovmf_hash: OVMF_HASH.to_string(),
         };
 
         build_resp(args)
     }
 }
 
-impl Into<brain::NewVmResp> for VM {
-    fn into(self) -> brain::NewVmResp {
+impl Into<snp_proto::NewVmResp> for VM {
+    fn into(self) -> snp_proto::NewVmResp {
         let uuid = self.uuid.clone();
-        self.to_brain_vm_resp(|args| brain::NewVmResp {
+        self.to_grpc_response(|args| snp_proto::NewVmResp {
             uuid,
             args: Some(args),
             error: "".to_string(),
@@ -415,10 +411,10 @@ impl Into<brain::NewVmResp> for VM {
     }
 }
 
-impl Into<brain::UpdateVmResp> for VM {
-    fn into(self) -> brain::UpdateVmResp {
+impl Into<snp_proto::UpdateVmResp> for VM {
+    fn into(self) -> snp_proto::UpdateVmResp {
         let uuid = self.uuid.clone();
-        self.to_brain_vm_resp(|args| brain::UpdateVmResp {
+        self.to_grpc_response(|args| snp_proto::UpdateVmResp {
             uuid,
             args: Some(args),
             error: "".to_string(),
@@ -443,8 +439,8 @@ pub struct NewVMRequest {
     dtrfs_sha: String,
 }
 
-impl From<brain::NewVmReq> for NewVMRequest {
-    fn from(req: brain::NewVmReq) -> Self {
+impl From<snp_proto::NewVmReq> for NewVMRequest {
+    fn from(req: snp_proto::NewVmReq) -> Self {
         Self {
             uuid: req.uuid,
             hostname: req.hostname,
@@ -476,8 +472,8 @@ pub struct UpdateVMReq {
     dtrfs_sha: String,
 }
 
-impl From<brain::UpdateVmReq> for UpdateVMReq {
-    fn from(req: brain::UpdateVmReq) -> Self {
+impl From<snp_proto::UpdateVmReq> for UpdateVMReq {
+    fn from(req: snp_proto::UpdateVmReq) -> Self {
         Self {
             uuid: req.uuid,
             vcpus: req.vcpus as usize,
@@ -537,10 +533,9 @@ impl VM {
             return Err(VMCreationErrors::DiskTooSmall);
         }
 
-        if let Err(ovmf_err) = res.find_or_download_file(
-            crate::constants::OVMF_URL.to_string(),
-            crate::constants::OVMF_HASH.to_string(),
-        ) {
+        if let Err(ovmf_err) =
+            res.find_or_download_file(OVMF_URL.to_string(), OVMF_HASH.to_string())
+        {
             return Err(VMCreationErrors::BootFileError(format!(
                 "Could not get OVMF: {ovmf_err:?}"
             )));

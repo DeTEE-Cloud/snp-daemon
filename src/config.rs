@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::Result;
 use serde::Deserialize;
 use std::{
@@ -57,16 +56,8 @@ pub struct Config {
 }
 
 mod range_format {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize};
     use std::ops::Range;
-
-    pub fn serialize<S>(range: &Range<u16>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let range_repr = RangeRepr { start: range.start, end: range.end };
-        range_repr.serialize(serializer)
-    }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Range<u16>, D::Error>
     where
