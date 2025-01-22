@@ -53,6 +53,8 @@ pub struct Config {
     #[serde(with = "range_format")]
     pub public_port_range: Range<u16>,
     pub max_ports_per_vm: u16,
+    // price per unit per minute
+    pub price: u64,
 }
 
 mod range_format {

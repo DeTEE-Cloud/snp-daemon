@@ -76,7 +76,7 @@ impl Resources {
         }
         volumes.sort_by_key(|v| v.max_reservation_gb);
         if let Some(biggest_volume) = volumes.last() {
-            if biggest_volume.max_reservation_gb > required_gb {
+            if biggest_volume.max_reservation_gb >= required_gb {
                 return Some(biggest_volume.path.clone());
             }
         }
@@ -435,6 +435,7 @@ pub struct NewVMRequest {
     kernel_sha: String,
     dtrfs_url: String,
     dtrfs_sha: String,
+    price: u64,
 }
 
 impl From<snp_proto::NewVmReq> for NewVMRequest {
@@ -453,6 +454,7 @@ impl From<snp_proto::NewVmReq> for NewVMRequest {
             kernel_sha: req.kernel_sha,
             dtrfs_url: req.dtrfs_url,
             dtrfs_sha: req.dtrfs_sha,
+            price: req.price_per_unit,
         }
     }
 }
@@ -487,6 +489,7 @@ impl From<snp_proto::UpdateVmReq> for UpdateVMReq {
 
 #[derive(Debug)]
 pub enum VMCreationErrors {
+    PriceIsTooLow,
     VMAlreadyExists(VM),
     NATandIPv4Conflict,
     TooManyCores,
@@ -508,6 +511,9 @@ impl VM {
         config: &Config,
         res: &mut Resources,
     ) -> Result<Self, VMCreationErrors> {
+        if req.price < config.price {
+            return Err(VMCreationErrors::PriceIsTooLow);
+        }
         if res.existing_vms.contains(&req.uuid) {
             let content = std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &req.uuid + ".yaml")
                 .map_err(|e| VMCreationErrors::ServerDiskError(e.to_string()))?;

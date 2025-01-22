@@ -109,4 +109,4 @@ qemu-system-x86_64 $qemu_device_params \
     -object memory-backend-memfd,id=ram1,size=$MEMORY,share=true,prealloc=false \
     -object sev-snp-guest,id=sev0,cbitpos=51,reduced-phys-bits=1,kernel-hashes=on \
     -kernel $KERNEL -append "$PARAMS" -initrd $INITRD \
-    -nographic -monitor pty -serial mon:stdio -monitor unix:monitor,server,nowait
+    -nographic

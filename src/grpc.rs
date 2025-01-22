@@ -34,8 +34,8 @@ impl From<snp_proto::NodeResources> for snp_proto::DaemonMessage {
     }
 }
 
-pub async fn register_node(brain_url: String) -> Result<Vec<Contract>> {
-    let mut client = BrainDaemonClient::connect(brain_url).await?;
+pub async fn register_node(config: &crate::config::Config) -> Result<Vec<Contract>> {
+    let mut client = BrainDaemonClient::connect(config.brain_url.clone()).await?;
     debug!("Starting node registration...");
     let ip_info = IP_INFO.clone();
     let req = RegisterNodeReq {
@@ -45,6 +45,7 @@ pub async fn register_node(brain_url: String) -> Result<Vec<Contract>> {
         country: ip_info.country,
         region: ip_info.region,
         city: ip_info.city,
+        price: config.price,
     };
     let mut contracts = Vec::new();
     let mut grpc_stream = client.register_node(req).await?.into_inner();

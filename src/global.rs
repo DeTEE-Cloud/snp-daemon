@@ -1,4 +1,5 @@
 use anyhow::Result;
+use ed25519_dalek::SigningKey;
 use lazy_static::lazy_static;
 use log::{info, warn};
 use std::{fs::File, io::Write};
@@ -23,39 +24,33 @@ lazy_static! {
 }
 
 fn create_secret_key() -> Result<ed25519_dalek::SigningKey> {
-    use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePrivateKey};
     let key_path = SECRET_KEY_PATH;
     info!("Creating new secret key at {}", key_path);
     let sk = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
-    let sk_pem = sk.to_pkcs8_pem(LineEnding::default()).unwrap();
+    let private_key_string = bs58::encode(sk.to_bytes()).into_string();
     let mut file = File::create(key_path)?;
-    file.write_all(sk_pem.as_bytes())?;
+    file.write_all(private_key_string.as_bytes())?;
     Ok(sk)
 }
 
 fn load_secret_key() -> Result<ed25519_dalek::SigningKey> {
-    use ed25519_dalek::pkcs8::DecodePrivateKey;
-    let secret_key_pem = match std::fs::read_to_string(SECRET_KEY_PATH) {
+    let secret_key_string = match std::fs::read_to_string(SECRET_KEY_PATH) {
         Ok(secret_key_pem) => secret_key_pem,
         Err(e) => {
             warn!("Could not load secret key due to error: {e:?}");
             return Ok(create_secret_key()?);
         }
     };
-    Ok(ed25519_dalek::SigningKey::from_pkcs8_pem(&secret_key_pem)?)
+    Ok(SigningKey::from_bytes(
+        &bs58::decode(secret_key_string)
+            .into_vec()?
+            .try_into()
+            .map_err(|_| bs58::decode::Error::BufferTooSmall)?,
+    ))
 }
 
 pub fn get_public_key() -> String {
-    use ed25519_dalek::pkcs8::{spki::der::pem::LineEnding, EncodePublicKey};
-    let pubkey = load_secret_key()
-        .unwrap()
-        .verifying_key()
-        .to_public_key_pem(LineEnding::default())
-        .unwrap()
-        .lines()
-        .nth(1)
-        .unwrap()
-        .to_string();
+    let pubkey = bs58::encode(load_secret_key().unwrap().verifying_key().to_bytes()).into_string();
     log::info!("Loaded the following public key: {pubkey}");
     pubkey
 }

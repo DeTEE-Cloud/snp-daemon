@@ -243,7 +243,7 @@ async fn main() {
         let brain_url = vm_handler.config.brain_url.clone();
 
         info!("Registering with the brain and getting back VM Contracts (if they exist).");
-        match grpc::register_node(brain_url.clone()).await {
+        match grpc::register_node(&vm_handler.config).await {
             Ok(contracts) => vm_handler.clear_deleted_contracts(contracts),
             Err(e) => log::error!("Could not get contracts from brain: {e:?}"),
         };

@@ -23,6 +23,10 @@ message Contract {
   string dtrfs_sha = 12;
   string created_at = 13;
   string updated_at = 14;
+  // total nanotoken cost per minute (for all units)
+  uint64 nano_per_minute = 15;
+  uint64 locked_nano = 16;
+  string collected_at = 17;
 }
 
 message MeasurementArgs {
@@ -47,9 +51,11 @@ message RegisterNodeReq {
   string node_pubkey = 1;
   string owner_pubkey = 2;
   string main_ip = 3;
-  string country = 7;
-  string region = 8;
-  string city = 9;
+  string country = 4;
+  string region = 5;
+  string city = 6;
+  // nanotokens per unit per minute
+  uint64 price = 7;
 }
 
 message NodeResources {
@@ -78,6 +84,8 @@ message NewVmReq {
   string kernel_sha = 12;
   string dtrfs_url = 13;
   string dtrfs_sha = 14;
+  uint64 price_per_unit = 15;
+  uint64 locked_nano = 16;
 }
 
 message NewVmResp {
@@ -157,6 +165,8 @@ message NodeListResp {
   string ip = 5; // required for latency test
   uint32 server_rating = 6;
   uint32 provider_rating = 7;
+  // nanotokens per unit per minute
+  uint64 price = 8;
 }
 
 service BrainCli {
