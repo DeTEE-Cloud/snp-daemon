@@ -8,6 +8,11 @@ message Pubkey {
   string pubkey = 1;
 }
 
+message AccountBalance {
+  uint64 balance = 1;
+  uint64 tmp_locked = 2;
+}
+
 message Contract {
   string uuid = 1;
   string hostname = 2;
@@ -23,7 +28,7 @@ message Contract {
   string dtrfs_sha = 12;
   string created_at = 13;
   string updated_at = 14;
-  // total nanotoken cost per minute (for all units)
+  // total nanoLP cost per minute (for all units)
   uint64 nano_per_minute = 15;
   uint64 locked_nano = 16;
   string collected_at = 17;
@@ -47,6 +52,7 @@ message MeasurementIP {
   string gateway = 4;
 }
 
+// This should also include a block hash or similar, for auth
 message RegisterNodeReq {
   string node_pubkey = 1;
   string owner_pubkey = 2;
@@ -54,7 +60,7 @@ message RegisterNodeReq {
   string country = 4;
   string region = 5;
   string city = 6;
-  // nanotokens per unit per minute
+  // nanoLP per unit per minute
   uint64 price = 7;
 }
 
@@ -96,13 +102,14 @@ message NewVmResp {
 
 message UpdateVmReq {
   string uuid = 1;
-  uint32 disk_size_gb = 2;
-  uint32 vcpus = 3;
-  uint32 memory_mb = 4;
-  string kernel_url = 5;
-  string kernel_sha = 6;
-  string dtrfs_url = 7;
-  string dtrfs_sha = 8;
+  string admin_pubkey = 2;
+  uint32 disk_size_gb = 3;
+  uint32 vcpus = 4;
+  uint32 memory_mb = 5;
+  string kernel_url = 6;
+  string kernel_sha = 7;
+  string dtrfs_url = 8;
+  string dtrfs_sha = 9;
 }
 
 message UpdateVmResp {
@@ -113,6 +120,7 @@ message UpdateVmResp {
 
 message DeleteVmReq {
   string uuid = 1;
+  string admin_pubkey = 2;
 }
 
 message BrainMessage {
@@ -123,9 +131,16 @@ message BrainMessage {
   }
 }
 
+message DaemonStreamAuth {
+  string timestamp = 1;
+  string pubkey = 2;
+  repeated string contracts = 3;
+  string signature = 4;
+}
+
 message DaemonMessage {
   oneof Msg {
-    Pubkey pubkey = 1;
+    DaemonStreamAuth auth = 1;
     NewVmResp new_vm_resp = 2;
     UpdateVmResp update_vm_resp = 3;
     NodeResources node_resources = 4;
@@ -134,7 +149,7 @@ message DaemonMessage {
 
 service BrainDaemon {
   rpc RegisterNode (RegisterNodeReq) returns (stream Contract);
-  rpc BrainMessages (Pubkey) returns (stream BrainMessage);
+  rpc BrainMessages (DaemonStreamAuth) returns (stream BrainMessage);
   rpc DaemonMessages (stream DaemonMessage) returns (Empty);
 }
 
@@ -155,6 +170,7 @@ message NodeFilters {
   string region = 8;
   string city = 9;
   string ip = 10;
+  string node_pubkey = 11;
 }
 
 message NodeListResp {
@@ -165,15 +181,24 @@ message NodeListResp {
   string ip = 5; // required for latency test
   uint32 server_rating = 6;
   uint32 provider_rating = 7;
-  // nanotokens per unit per minute
+  // nanoLP per unit per minute
   uint64 price = 8;
 }
 
+message ExtendVmReq {
+  string uuid = 1;
+  string admin_pubkey = 2;
+  uint64 locked_nano = 3;
+}
+
 service BrainCli {
+  rpc GetAirdrop (Pubkey) returns (Empty);
+  rpc GetBalance (Pubkey) returns (AccountBalance);
   rpc NewVm (NewVmReq) returns (NewVmResp);
   rpc ListContracts (ListContractsReq) returns (stream Contract);
   rpc ListNodes (NodeFilters) returns (stream NodeListResp);
   rpc GetOneNode (NodeFilters) returns (NodeListResp);
   rpc DeleteVm (DeleteVmReq) returns (Empty);
   rpc UpdateVm (UpdateVmReq) returns (UpdateVmResp);
+  rpc ExtendVm (ExtendVmReq) returns (Empty);
 }

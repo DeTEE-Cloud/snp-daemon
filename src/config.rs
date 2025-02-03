@@ -44,6 +44,7 @@ pub enum InterfaceType {
 
 #[derive(Deserialize, Debug)]
 pub struct Config {
+    pub owner_wallet: String,
     pub brain_url: String,
     pub max_cores_per_vm: usize,
     pub max_vcpu_reservation: usize,

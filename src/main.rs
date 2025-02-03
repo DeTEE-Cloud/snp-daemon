@@ -140,8 +140,7 @@ impl VMHandler {
     async fn handle_update_vm_req(&mut self, update_vm_req: snp_proto::UpdateVmReq) -> Result<()> {
         debug!("Processing update vm request: {update_vm_req:?}");
         let vm_id = update_vm_req.uuid.clone();
-        let content =
-            std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
+        let content = std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
         let mut vm: state::VM = serde_yaml::from_str(&content)?;
         match vm.update(update_vm_req.into(), &self.config, &mut self.res) {
             Ok(_) => {
@@ -170,14 +169,14 @@ impl VMHandler {
 
     fn handle_delete_vm(&mut self, delete_vm_req: snp_proto::DeleteVmReq) -> Result<()> {
         let vm_id = delete_vm_req.uuid;
-        let content =
-            std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
+        let content = std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
         let vm: state::VM = serde_yaml::from_str(&content)?;
         vm.delete(&mut self.res)?;
         Ok(())
     }
 
     async fn run(mut self) {
+        sleep(Duration::from_millis(100)).await;
         self.send_node_resources().await;
         while let Some(brain_msg) = self.receiver.recv().await {
             match brain_msg.msg {
@@ -206,15 +205,16 @@ impl VMHandler {
         for uuid in self.res.existing_vms.clone() {
             if contracts.iter().find(|c| c.uuid == uuid).is_none() {
                 info!("VM {uuid} exists locally but not found in brain. Deleting...");
-                let content = match std::fs::read_to_string(
-                    VM_CONFIG_DIR.to_string() + &uuid + ".yaml",
-                ) {
-                    Ok(content) => content,
-                    Err(e) => {
-                        log::error!("Could not find VM config for {uuid}. Cannot delete VM: {e:?}");
-                        continue;
-                    }
-                };
+                let content =
+                    match std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &uuid + ".yaml") {
+                        Ok(content) => content,
+                        Err(e) => {
+                            log::error!(
+                                "Could not find VM config for {uuid}. Cannot delete VM: {e:?}"
+                            );
+                            continue;
+                        }
+                    };
                 let vm: crate::state::VM = match serde_yaml::from_str(&content) {
                     Ok(vm) => vm,
                     Err(e) => {
@@ -243,8 +243,12 @@ async fn main() {
         let brain_url = vm_handler.config.brain_url.clone();
 
         info!("Registering with the brain and getting back VM Contracts (if they exist).");
+        let mut contracts: Vec<String> = Vec::new();
         match grpc::register_node(&vm_handler.config).await {
-            Ok(contracts) => vm_handler.clear_deleted_contracts(contracts),
+            Ok(c) => {
+                contracts.append(&mut c.iter().map(|c| c.uuid.clone()).collect());
+                vm_handler.clear_deleted_contracts(c)
+            }
             Err(e) => log::error!("Could not get contracts from brain: {e:?}"),
         };
 
@@ -254,6 +258,7 @@ async fn main() {
 
         info!("Connecting to brain...");
         if let Err(e) = grpc::connect_and_run(grpc::ConnectionData {
+            contracts,
             brain_url,
             brain_msg_tx,
             daemon_msg_rx,
