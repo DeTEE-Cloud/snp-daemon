@@ -1,5 +1,5 @@
 syntax = "proto3";
-package snp_proto;
+package vm_proto;
 
 message Empty {
 }
@@ -13,7 +13,7 @@ message AccountBalance {
   uint64 tmp_locked = 2;
 }
 
-message Contract {
+message VmContract {
   string uuid = 1;
   string hostname = 2;
   string admin_pubkey = 3;
@@ -53,7 +53,7 @@ message MeasurementIP {
 }
 
 // This should also include a block hash or similar, for auth
-message RegisterNodeReq {
+message RegisterVmNodeReq {
   string node_pubkey = 1;
   string owner_pubkey = 2;
   string main_ip = 3;
@@ -64,7 +64,7 @@ message RegisterNodeReq {
   uint64 price = 7;
 }
 
-message NodeResources {
+message VmNodeResources {
   string node_pubkey = 1;
   uint32 avail_ports = 2;
   uint32 avail_ipv4 = 3;
@@ -123,7 +123,7 @@ message DeleteVmReq {
   string admin_pubkey = 2;
 }
 
-message BrainMessage {
+message BrainVmMessage {
   oneof Msg {
     NewVmReq new_vm_req = 1;
     UpdateVmReq update_vm_req = 2;
@@ -138,28 +138,28 @@ message DaemonStreamAuth {
   string signature = 4;
 }
 
-message DaemonMessage {
+message VmDaemonMessage {
   oneof Msg {
     DaemonStreamAuth auth = 1;
     NewVmResp new_vm_resp = 2;
     UpdateVmResp update_vm_resp = 3;
-    NodeResources node_resources = 4;
+    VmNodeResources vm_node_resources = 4;
   }
 }
 
-service BrainDaemon {
-  rpc RegisterNode (RegisterNodeReq) returns (stream Contract);
-  rpc BrainMessages (DaemonStreamAuth) returns (stream BrainMessage);
-  rpc DaemonMessages (stream DaemonMessage) returns (Empty);
+service BrainVmDaemon {
+  rpc RegisterVmNode (RegisterVmNodeReq) returns (stream VmContract);
+  rpc BrainMessages (DaemonStreamAuth) returns (stream BrainVmMessage);
+  rpc DaemonMessages (stream VmDaemonMessage) returns (Empty);
 }
 
-message ListContractsReq {
+message ListVmContractsReq {
   string admin_pubkey = 1;
   string node_pubkey = 2;
   string uuid = 3;
 }
 
-message NodeFilters {
+message VmNodeFilters {
   uint32 free_ports = 1;
   bool offers_ipv4 = 2;
   bool offers_ipv6 = 3;
@@ -173,7 +173,7 @@ message NodeFilters {
   string node_pubkey = 11;
 }
 
-message NodeListResp {
+message VmNodeListResp {
   string node_pubkey = 1;
   string country = 2;
   string region = 3;
@@ -191,14 +191,28 @@ message ExtendVmReq {
   uint64 locked_nano = 3;
 }
 
+message AirdropReq {
+  string pubkey = 1;
+  uint64 tokens = 2;
+}
+
+message Account {
+  string pubkey = 1;
+  uint64 balance = 2;
+  uint64 tmp_locked = 3;
+}
+
 service BrainCli {
-  rpc GetAirdrop (Pubkey) returns (Empty);
   rpc GetBalance (Pubkey) returns (AccountBalance);
   rpc NewVm (NewVmReq) returns (NewVmResp);
-  rpc ListContracts (ListContractsReq) returns (stream Contract);
-  rpc ListNodes (NodeFilters) returns (stream NodeListResp);
-  rpc GetOneNode (NodeFilters) returns (NodeListResp);
+  rpc ListVmContracts (ListVmContractsReq) returns (stream VmContract);
+  rpc ListVmNodes (VmNodeFilters) returns (stream VmNodeListResp);
+  rpc GetOneVmNode (VmNodeFilters) returns (VmNodeListResp);
   rpc DeleteVm (DeleteVmReq) returns (Empty);
   rpc UpdateVm (UpdateVmReq) returns (UpdateVmResp);
   rpc ExtendVm (ExtendVmReq) returns (Empty);
+  // admin commands
+  rpc Airdrop (AirdropReq) returns (Empty);
+  rpc ListAllVmContracts (Empty) returns (stream VmContract);
+  rpc ListAccounts (Empty) returns (stream Account);
 }

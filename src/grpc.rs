@@ -1,8 +1,8 @@
 use crate::global::*;
-use crate::snp_proto::DaemonMessage;
+use crate::snp_proto::VmDaemonMessage;
 use anyhow::Result;
 use log::{debug, info, warn};
-use snp_proto::{brain_daemon_client::BrainDaemonClient, BrainMessage, Contract, RegisterNodeReq};
+use snp_proto::{brain_vm_daemon_client::BrainVmDaemonClient, BrainVmMessage, VmContract, RegisterVmNodeReq};
 use tokio::{
     sync::mpsc::{Receiver, Sender},
     task::JoinSet,
@@ -11,34 +11,34 @@ use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use tonic::transport::Channel;
 
 pub mod snp_proto {
-    tonic::include_proto!("snp_proto");
+    tonic::include_proto!("vm_proto");
 }
 
-impl From<snp_proto::NewVmResp> for snp_proto::DaemonMessage {
+impl From<snp_proto::NewVmResp> for snp_proto::VmDaemonMessage {
     fn from(value: snp_proto::NewVmResp) -> Self {
-        snp_proto::DaemonMessage { msg: Some(snp_proto::daemon_message::Msg::NewVmResp(value)) }
+        snp_proto::VmDaemonMessage { msg: Some(snp_proto::vm_daemon_message::Msg::NewVmResp(value)) }
     }
 }
 
-impl From<snp_proto::UpdateVmResp> for snp_proto::DaemonMessage {
+impl From<snp_proto::UpdateVmResp> for snp_proto::VmDaemonMessage {
     fn from(value: snp_proto::UpdateVmResp) -> Self {
-        snp_proto::DaemonMessage { msg: Some(snp_proto::daemon_message::Msg::UpdateVmResp(value)) }
+        snp_proto::VmDaemonMessage { msg: Some(snp_proto::vm_daemon_message::Msg::UpdateVmResp(value)) }
     }
 }
 
-impl From<snp_proto::NodeResources> for snp_proto::DaemonMessage {
-    fn from(value: snp_proto::NodeResources) -> Self {
-        snp_proto::DaemonMessage { msg: Some(snp_proto::daemon_message::Msg::NodeResources(value)) }
+impl From<snp_proto::VmNodeResources> for snp_proto::VmDaemonMessage {
+    fn from(value: snp_proto::VmNodeResources) -> Self {
+        snp_proto::VmDaemonMessage { msg: Some(snp_proto::vm_daemon_message::Msg::VmNodeResources(value)) }
     }
 }
 
-pub async fn register_node(config: &crate::config::Config) -> Result<Vec<Contract>> {
+pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContract>> {
     use tonic::metadata::AsciiMetadataValue;
     use tonic::Request;
-    let mut client = BrainDaemonClient::connect(config.brain_url.clone()).await?;
+    let mut client = BrainVmDaemonClient::connect(config.brain_url.clone()).await?;
     debug!("Starting node registration...");
     let ip_info = IP_INFO.clone();
-    let req = RegisterNodeReq {
+    let req = RegisterVmNodeReq {
         node_pubkey: PUBLIC_KEY.clone(),
         owner_pubkey: config.owner_wallet.clone(),
         main_ip: ip_info.ip,
@@ -60,7 +60,7 @@ pub async fn register_node(config: &crate::config::Config) -> Result<Vec<Contrac
     req.metadata_mut().insert("request-signature", signature);
 
     let mut contracts = Vec::new();
-    let mut grpc_stream = client.register_node(req).await?.into_inner();
+    let mut grpc_stream = client.register_vm_node(req).await?.into_inner();
     while let Some(stream_update) = grpc_stream.next().await {
         match stream_update {
             Ok(node) => {
@@ -85,9 +85,9 @@ fn sign_stream_auth(contracts: Vec<String>) -> Result<snp_proto::DaemonStreamAut
 }
 
 async fn receive_messages(
-    mut client: BrainDaemonClient<Channel>,
+    mut client: BrainVmDaemonClient<Channel>,
     contracts: Vec<String>,
-    tx: Sender<BrainMessage>,
+    tx: Sender<BrainVmMessage>,
 ) -> Result<()> {
     debug!("starting to listen for messages from brain");
     let mut grpc_stream = client.brain_messages(sign_stream_auth(contracts)?).await?.into_inner();
@@ -107,15 +107,15 @@ async fn receive_messages(
 }
 
 async fn send_messages(
-    mut client: BrainDaemonClient<Channel>,
+    mut client: BrainVmDaemonClient<Channel>,
     contracts: Vec<String>,
-    rx: Receiver<DaemonMessage>,
-    tx: Sender<DaemonMessage>,
+    rx: Receiver<VmDaemonMessage>,
+    tx: Sender<VmDaemonMessage>,
 ) -> Result<()> {
     debug!("starting daemon message stream to brain");
     let rx_stream = ReceiverStream::new(rx);
-    tx.send(DaemonMessage {
-        msg: Some(snp_proto::daemon_message::Msg::Auth(sign_stream_auth(contracts)?)),
+    tx.send(VmDaemonMessage {
+        msg: Some(snp_proto::vm_daemon_message::Msg::Auth(sign_stream_auth(contracts)?)),
     })
     .await?;
     client.daemon_messages(rx_stream).await?;
@@ -126,13 +126,13 @@ async fn send_messages(
 pub struct ConnectionData {
     pub contracts: Vec<String>,
     pub brain_url: String,
-    pub brain_msg_tx: Sender<BrainMessage>,
-    pub daemon_msg_rx: Receiver<DaemonMessage>,
-    pub daemon_msg_tx: Sender<DaemonMessage>,
+    pub brain_msg_tx: Sender<BrainVmMessage>,
+    pub daemon_msg_rx: Receiver<VmDaemonMessage>,
+    pub daemon_msg_tx: Sender<VmDaemonMessage>,
 }
 
 pub async fn connect_and_run(cd: ConnectionData) -> Result<()> {
-    let client = BrainDaemonClient::connect(cd.brain_url).await?;
+    let client = BrainVmDaemonClient::connect(cd.brain_url).await?;
     let mut streaming_tasks = JoinSet::new();
 
     streaming_tasks.spawn(receive_messages(client.clone(), cd.contracts.clone(), cd.brain_msg_tx));

@@ -14,8 +14,8 @@ use tokio::{
 
 #[allow(dead_code)]
 struct VMHandler {
-    receiver: Receiver<snp_proto::BrainMessage>,
-    sender: Sender<snp_proto::DaemonMessage>,
+    receiver: Receiver<snp_proto::BrainVmMessage>,
+    sender: Sender<snp_proto::VmDaemonMessage>,
     config: Config,
     res: state::Resources,
 }
@@ -23,8 +23,8 @@ struct VMHandler {
 #[allow(dead_code)]
 impl VMHandler {
     fn new(
-        receiver: Receiver<snp_proto::BrainMessage>,
-        sender: Sender<snp_proto::DaemonMessage>,
+        receiver: Receiver<snp_proto::BrainVmMessage>,
+        sender: Sender<snp_proto::VmDaemonMessage>,
     ) -> Self {
         let config = match Config::load_from_disk(DAEMON_CONFIG_PATH) {
             Ok(config) => config,
@@ -68,7 +68,7 @@ impl VMHandler {
             }
         }
         let avail_storage_gb = avail_storage_gb as u32;
-        let res = snp_proto::NodeResources {
+        let res = snp_proto::VmNodeResources {
             node_pubkey: PUBLIC_KEY.clone(),
             avail_ports: (self.config.public_port_range.len() - self.res.reserved_ports.len())
                 as u32,
@@ -180,15 +180,15 @@ impl VMHandler {
         self.send_node_resources().await;
         while let Some(brain_msg) = self.receiver.recv().await {
             match brain_msg.msg {
-                Some(snp_proto::brain_message::Msg::NewVmReq(new_vm_req)) => {
+                Some(snp_proto::brain_vm_message::Msg::NewVmReq(new_vm_req)) => {
                     self.handle_new_vm_req(new_vm_req).await;
                 }
-                Some(snp_proto::brain_message::Msg::UpdateVmReq(update_vm_req)) => {
+                Some(snp_proto::brain_vm_message::Msg::UpdateVmReq(update_vm_req)) => {
                     if let Err(e) = self.handle_update_vm_req(update_vm_req).await {
                         log::error!("Could not update vm: {e:?}");
                     }
                 }
-                Some(snp_proto::brain_message::Msg::DeleteVm(delete_vm_req)) => {
+                Some(snp_proto::brain_vm_message::Msg::DeleteVm(delete_vm_req)) => {
                     let uuid = delete_vm_req.uuid.clone();
                     if let Err(e) = self.handle_delete_vm(delete_vm_req) {
                         log::error!("Could not delete vm {uuid}: {e:?}");
@@ -201,7 +201,7 @@ impl VMHandler {
         }
     }
 
-    fn clear_deleted_contracts(&mut self, contracts: Vec<snp_proto::Contract>) {
+    fn clear_deleted_contracts(&mut self, contracts: Vec<snp_proto::VmContract>) {
         for uuid in self.res.existing_vms.clone() {
             if contracts.iter().find(|c| c.uuid == uuid).is_none() {
                 info!("VM {uuid} exists locally but not found in brain. Deleting...");
