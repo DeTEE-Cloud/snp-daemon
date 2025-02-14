@@ -40,7 +40,7 @@ pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContr
     let ip_info = IP_INFO.clone();
     let req = RegisterVmNodeReq {
         node_pubkey: PUBLIC_KEY.clone(),
-        owner_pubkey: config.owner_wallet.clone(),
+        operator_wallet: config.owner_wallet.clone(),
         main_ip: ip_info.ip,
         country: ip_info.country,
         region: ip_info.region,

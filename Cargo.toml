@@ -26,3 +26,9 @@ chrono = "0.4.39"
 
 [build-dependencies]
 tonic-build = "0.12"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

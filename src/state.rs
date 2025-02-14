@@ -3,13 +3,11 @@ use crate::{config::Config, global::*, grpc::snp_proto};
 use anyhow::{anyhow, Result};
 use log::info;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     fs::{remove_file, File},
-    io::{Read, Write},
-    path::Path,
+    io::Write,
     process::Command,
 };
 
@@ -996,7 +994,7 @@ fn download_and_check_sha(url: &str, sha: &str) -> Result<()> {
     }
     let mut file = File::create(Path::new(&save_path))?;
     copy(&mut response.bytes()?.as_ref(), &mut file)?;
-    match compute_sha256(&save_path) {
+    match crate::global::compute_sha256(&save_path) {
         Ok(hash) => {
             if hash != sha {
                 return Err(anyhow!(
@@ -1009,19 +1007,4 @@ fn download_and_check_sha(url: &str, sha: &str) -> Result<()> {
         Err(e) => return Err(anyhow!("Error computing hash for {:?}: {}", save_path, e)),
     }
     Ok(())
-}
-
-fn compute_sha256<P: AsRef<Path>>(path: P) -> Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let bytes_read = file.read(&mut buffer)?;
-        if bytes_read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..bytes_read]);
-    }
-    let result = hasher.finalize();
-    Ok(format!("{:x}", result))
 }
