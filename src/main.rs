@@ -34,9 +34,8 @@ impl VMHandler {
         let res = match state::Resources::load_from_disk() {
             Ok(res) => res,
             Err(e) => {
-                warn!("Could not load resources from disk: {e:?}");
-                info!("Creating new resource calculator.");
-                state::Resources::new(&config.volumes)
+                log::error!("Could calculate resources: {e:?}");
+                std::process::exit(1);
             }
         };
         Self { receiver, sender, config, res }
@@ -61,14 +60,18 @@ impl VMHandler {
 
     async fn send_node_resources(&mut self) {
         let (avail_ipv4, avail_ipv6) = self.get_available_ips();
-        let mut avail_storage_gb = 0;
+        let mut total_gb_available = 0;
         for volume in self.config.volumes.iter() {
-            avail_storage_gb += volume.max_reservation_gb;
-            if let Some(reservation) = self.res.reserved_storage.get(&volume.path) {
-                avail_storage_gb -= reservation;
+            let reservation: usize = match self.res.reserved_storage.get(&volume.path) {
+                Some(reserved) => *reserved,
+                None => 0 as usize,
+            };
+            let volume_gb_available = volume.max_reservation_gb - reservation;
+            if total_gb_available < volume_gb_available {
+                total_gb_available = volume_gb_available;
             }
         }
-        let avail_storage_gb = avail_storage_gb as u32;
+        let avail_storage_gb = total_gb_available as u32;
         let res = snp_proto::VmNodeResources {
             node_pubkey: PUBLIC_KEY.clone(),
             avail_ports: (self.config.public_port_range.len() - self.res.reserved_ports.len())
@@ -237,10 +240,13 @@ async fn main() {
     env_logger::builder().filter_level(log::LevelFilter::Debug).init();
 
     loop {
-        // This upgrade procedure will get replaced in prod. We need this for the testnet.
-        if let Err(e) = download_and_replace_binary() {
-            log::error!("Failed to upgrade detee-snp-daemon to newer version: {e}");
+        if std::env::var("DAEMON_AUTO_UPGRADE") != Ok("OFF".to_string()) {
+            // This upgrade procedure will get replaced in prod. We need this for the testnet.
+            if let Err(e) = download_and_replace_binary() {
+                log::error!("Failed to upgrade detee-snp-daemon to newer version: {e}");
+            }
         }
+
         let (brain_msg_tx, brain_msg_rx) = tokio::sync::mpsc::channel(6);
         let (daemon_msg_tx, daemon_msg_rx) = tokio::sync::mpsc::channel(6);
 
