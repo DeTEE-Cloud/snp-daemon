@@ -11,25 +11,8 @@ use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use tonic::transport::Channel;
 
 pub mod snp_proto {
-    tonic::include_proto!("vm_proto");
-}
-
-impl From<snp_proto::NewVmResp> for snp_proto::VmDaemonMessage {
-    fn from(value: snp_proto::NewVmResp) -> Self {
-        snp_proto::VmDaemonMessage { msg: Some(snp_proto::vm_daemon_message::Msg::NewVmResp(value)) }
-    }
-}
-
-impl From<snp_proto::UpdateVmResp> for snp_proto::VmDaemonMessage {
-    fn from(value: snp_proto::UpdateVmResp) -> Self {
-        snp_proto::VmDaemonMessage { msg: Some(snp_proto::vm_daemon_message::Msg::UpdateVmResp(value)) }
-    }
-}
-
-impl From<snp_proto::VmNodeResources> for snp_proto::VmDaemonMessage {
-    fn from(value: snp_proto::VmNodeResources) -> Self {
-        snp_proto::VmDaemonMessage { msg: Some(snp_proto::vm_daemon_message::Msg::VmNodeResources(value)) }
-    }
+    // tonic::include_proto!("vm_proto");
+    pub use detee_shared::snp::pb::vm::*;
 }
 
 pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContract>> {

@@ -24,6 +24,9 @@ serde_json = "1.0.135"
 bs58 = "0.5.1"
 chrono = "0.4.39"
 
+detee-shared = { git = "ssh://git@gitea.detee.cloud/testnet/proto", branch = "main" }
+# detee-shared = { path = "../detee-shared" }
+
 [build-dependencies]
 tonic-build = "0.12"
 
