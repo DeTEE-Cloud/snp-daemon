@@ -2,7 +2,9 @@ use crate::global::*;
 use crate::snp_proto::VmDaemonMessage;
 use anyhow::Result;
 use log::{debug, info, warn};
-use snp_proto::{brain_vm_daemon_client::BrainVmDaemonClient, BrainVmMessage, VmContract, RegisterVmNodeReq};
+use snp_proto::{
+    brain_vm_daemon_client::BrainVmDaemonClient, BrainVmMessage, RegisterVmNodeReq, VmContract,
+};
 use tokio::{
     sync::mpsc::{Receiver, Sender},
     task::JoinSet,
@@ -11,8 +13,7 @@ use tokio_stream::{wrappers::ReceiverStream, StreamExt};
 use tonic::transport::Channel;
 
 pub mod snp_proto {
-    // tonic::include_proto!("vm_proto");
-    pub use detee_shared::snp::pb::vm::*;
+    pub use detee_shared::vm_proto::*;
 }
 
 pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContract>> {
