@@ -10,16 +10,36 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_stream::{wrappers::ReceiverStream, StreamExt};
-use tonic::transport::Channel;
+use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 
 pub mod snp_proto {
     pub use detee_shared::vm_proto::*;
 }
 
+async fn client(network: &str) -> Result<BrainVmDaemonClient<Channel>> {
+    let (brain_url, brain_san) = match network {
+        "staging" => BRAIN_STAGING,
+        "testnet" => BRAIN_TESTING,
+        _ => {
+            return Err(anyhow::anyhow!(
+                "The only networks currently supported are staging and testnet."
+            ))
+        }
+    };
+    let pem = std::fs::read_to_string(DETEE_ROOT_CA)?;
+    let ca = Certificate::from_pem(pem);
+
+    let tls = ClientTlsConfig::new().ca_certificate(ca).domain_name(brain_san);
+
+    let channel = Channel::from_shared(brain_url.to_string())?.tls_config(tls)?.connect().await?;
+
+    Ok(BrainVmDaemonClient::new(channel))
+}
+
 pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContract>> {
     use tonic::metadata::AsciiMetadataValue;
     use tonic::Request;
-    let mut client = BrainVmDaemonClient::connect(config.brain_url.clone()).await?;
+    let mut client = client(&config.network).await?;
     debug!("Starting node registration...");
     let ip_info = IP_INFO.clone();
     let req = RegisterVmNodeReq {
@@ -109,14 +129,14 @@ async fn send_messages(
 
 pub struct ConnectionData {
     pub contracts: Vec<String>,
-    pub brain_url: String,
+    pub network: String,
     pub brain_msg_tx: Sender<BrainVmMessage>,
     pub daemon_msg_rx: Receiver<VmDaemonMessage>,
     pub daemon_msg_tx: Sender<VmDaemonMessage>,
 }
 
 pub async fn connect_and_run(cd: ConnectionData) -> Result<()> {
-    let client = BrainVmDaemonClient::connect(cd.brain_url).await?;
+    let client = client(&cd.network).await?;
     let mut streaming_tasks = JoinSet::new();
 
     streaming_tasks.spawn(receive_messages(client.clone(), cd.contracts.clone(), cd.brain_msg_tx));

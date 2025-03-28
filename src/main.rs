@@ -251,7 +251,7 @@ async fn main() {
         let (daemon_msg_tx, daemon_msg_rx) = tokio::sync::mpsc::channel(6);
 
         let mut vm_handler = VMHandler::new(brain_msg_rx, daemon_msg_tx.clone());
-        let brain_url = vm_handler.config.brain_url.clone();
+        let network = vm_handler.config.network.clone();
 
         info!("Registering with the brain and getting back VM Contracts (if they exist).");
         let mut contracts: Vec<String> = Vec::new();
@@ -270,7 +270,7 @@ async fn main() {
         info!("Connecting to brain...");
         if let Err(e) = grpc::connect_and_run(grpc::ConnectionData {
             contracts,
-            brain_url,
+            network,
             brain_msg_tx,
             daemon_msg_rx,
             daemon_msg_tx,
