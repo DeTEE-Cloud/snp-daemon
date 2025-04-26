@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::global::*;
-use crate::snp_proto::VmDaemonMessage;
+use crate::{global::*, snp_proto::VmDaemonMessage};
 use anyhow::Result;
+use detee_shared::vm_proto::DeleteVmReq;
 use log::{debug, info, warn};
-use snp_proto::{
-    brain_vm_daemon_client::BrainVmDaemonClient, BrainVmMessage, RegisterVmNodeReq, VmContract,
-};
+use snp_proto::{brain_vm_daemon_client::BrainVmDaemonClient, BrainVmMessage, RegisterVmNodeReq};
 use tokio::{
     sync::mpsc::{Receiver, Sender},
     task::JoinSet,
@@ -38,9 +36,8 @@ async fn client(network: &str) -> Result<BrainVmDaemonClient<Channel>> {
     Ok(BrainVmDaemonClient::new(channel))
 }
 
-pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContract>> {
-    use tonic::metadata::AsciiMetadataValue;
-    use tonic::Request;
+pub async fn register_node(config: &crate::config::Config) -> Result<Vec<DeleteVmReq>> {
+    use tonic::{metadata::AsciiMetadataValue, Request};
     let mut client = client(&config.network).await?;
     debug!("Starting node registration...");
     let ip_info = IP_INFO.clone();
@@ -70,7 +67,7 @@ pub async fn register_node(config: &crate::config::Config) -> Result<Vec<VmContr
     while let Some(stream_update) = grpc_stream.next().await {
         match stream_update {
             Ok(node) => {
-                debug!("Received contract from brain: {node:?}");
+                debug!("Received deleted VM from brain: {node:?}");
                 contracts.push(node);
             }
             Err(e) => {

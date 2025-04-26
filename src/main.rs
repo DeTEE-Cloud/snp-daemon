@@ -5,8 +5,7 @@ mod global;
 mod grpc;
 mod state;
 
-use crate::global::*;
-use crate::{config::Config, grpc::snp_proto};
+use crate::{config::Config, global::*, grpc::snp_proto};
 use anyhow::{anyhow, Result};
 use log::{debug, info, warn};
 use std::{fs::File, path::Path};
@@ -207,31 +206,27 @@ impl VMHandler {
         }
     }
 
-    fn clear_deleted_contracts(&mut self, contracts: Vec<snp_proto::VmContract>) {
-        for uuid in self.res.existing_vms.clone() {
-            if contracts.iter().find(|c| c.uuid == uuid).is_none() {
-                info!("VM {uuid} exists locally but not found in brain. Deleting...");
-                let content =
-                    match std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &uuid + ".yaml") {
-                        Ok(content) => content,
-                        Err(e) => {
-                            log::error!(
-                                "Could not find VM config for {uuid}. Cannot delete VM: {e:?}"
-                            );
-                            continue;
-                        }
-                    };
-                let vm: crate::state::VM = match serde_yaml::from_str(&content) {
-                    Ok(vm) => vm,
-                    Err(e) => {
-                        log::error!("VM config corrupted for {uuid}. Cannot delete VM: {e:?}");
-                        continue;
-                    }
-                };
-                match vm.delete(&mut self.res) {
-                    Ok(()) => info!("Successfully deleted VM {uuid}"),
-                    Err(e) => log::error!("Deletion failed for VM {uuid}: {e:?}"),
+    fn clear_deleted_contracts(&mut self, deleted_vms: Vec<snp_proto::DeleteVmReq>) {
+        for deleted_vm in deleted_vms {
+            let uuid = deleted_vm.uuid;
+            let content = match std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &uuid + ".yaml")
+            {
+                Ok(content) => content,
+                Err(e) => {
+                    log::debug!("Could not find VM config for {uuid}. Maybe it already got deleted? Error: {e:?}");
+                    continue;
                 }
+            };
+            let vm: crate::state::VM = match serde_yaml::from_str(&content) {
+                Ok(vm) => vm,
+                Err(e) => {
+                    log::error!("VM config corrupted for {uuid}. Cannot delete VM: {e:?}");
+                    continue;
+                }
+            };
+            match vm.delete(&mut self.res) {
+                Ok(()) => info!("Successfully deleted VM {uuid}"),
+                Err(e) => log::error!("Deletion failed for VM {uuid}: {e:?}"),
             }
         }
     }
@@ -254,13 +249,12 @@ async fn main() {
 
         let mut vm_handler = VMHandler::new(brain_msg_rx, daemon_msg_tx.clone());
         let network = vm_handler.config.network.clone();
+        let contracts: Vec<String> = vm_handler.res.existing_vms.clone().into_iter().collect();
 
-        info!("Registering with the brain and getting back VM Contracts (if they exist).");
-        let mut contracts: Vec<String> = Vec::new();
+        info!("Registering with the brain and getting back deleted VMs.");
         match grpc::register_node(&vm_handler.config).await {
-            Ok(c) => {
-                contracts.append(&mut c.iter().map(|c| c.uuid.clone()).collect());
-                vm_handler.clear_deleted_contracts(c)
+            Ok(deleted_vms) => {
+                vm_handler.clear_deleted_contracts(deleted_vms)
             }
             Err(e) => log::error!("Could not get contracts from brain: {e:?}"),
         };
