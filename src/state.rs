@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+
+// SPDX-License-Identifier: Apache-2.0
+
 use crate::{config::Config, global::*, grpc::snp_proto};
 use anyhow::{anyhow, Result};
 use log::info;

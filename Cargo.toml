@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
 [package]
 name = "detee-snp-daemon"
 version = "0.1.0"

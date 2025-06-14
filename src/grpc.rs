@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 use crate::global::*;
 use crate::snp_proto::VmDaemonMessage;
 use anyhow::Result;

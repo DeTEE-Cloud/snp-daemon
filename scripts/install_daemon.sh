@@ -1,4 +1,7 @@
 #!/bin/bash
+
+# SPDX-License-Identifier: Apache-2.0
+
 set -e
 echo "Creating folders..."
 mkdir -p /var/lib/detee/boot/
