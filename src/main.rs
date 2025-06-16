@@ -253,9 +253,7 @@ async fn main() {
 
         info!("Registering with the brain and getting back deleted VMs.");
         match grpc::register_node(&vm_handler.config).await {
-            Ok(deleted_vms) => {
-                vm_handler.clear_deleted_contracts(deleted_vms)
-            }
+            Ok(deleted_vms) => vm_handler.clear_deleted_contracts(deleted_vms),
             Err(e) => log::error!("Could not get contracts from brain: {e:?}"),
         };
 

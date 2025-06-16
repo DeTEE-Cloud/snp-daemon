@@ -4,12 +4,19 @@ use anyhow::Result;
 use ed25519_dalek::SigningKey;
 use lazy_static::lazy_static;
 use log::{info, warn};
+use rand::Rng;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, io::Write};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    sync::LazyLock,
+};
 
 pub(crate) const DETEE_ROOT_CA: &str = "/etc/detee/root_ca.pem";
-pub(crate) const BRAIN_STAGING: (&str, &str) = ("https://184.107.169.199:49092", "staging-brain");
-pub(crate) const BRAIN_TESTING: (&str, &str) = ("https://164.92.249.180:31337", "testnet-brain");
+pub(crate) const BRAIN_STAGING_URLS: [&str; 3] =
+    ["https://184.107.169.199:49092", "https://149.22.95.1:47855", "https://149.36.48.99:48843"];
+pub(crate) const BRAIN_TESTING_URLS: [&str; 3] =
+    ["https://184.107.169.199:45223", "https://149.22.95.1:44522", "https://149.36.48.99:48638"];
 pub(crate) const VM_BOOT_DIR: &str = "/var/lib/detee/boot/";
 pub(crate) const USED_RESOURCES: &str = "/etc/detee/daemon/used_resources.yaml";
 pub(crate) const VM_CONFIG_DIR: &str = "/etc/detee/daemon/vms/";
@@ -23,6 +30,14 @@ pub(crate) const OVMF_HASH: &str =
     "0346619257269b9a61ee003e197d521b8e2283483070d163a34940d6a1d40d76";
 pub(crate) const OVMF_URL: &str =
     "https://drive.google.com/uc?export=download&id=1V-vLkaiLaGmFSjrN84Z6nELQOxKNAoSJ";
+
+pub static BRAIN_STAGING: LazyLock<(&str, &str)> = LazyLock::new(|| {
+    (BRAIN_STAGING_URLS[rand::thread_rng().gen_range(0..BRAIN_STAGING_URLS.len())], "staging-brain")
+});
+
+pub static BRAIN_TESTING: LazyLock<(&str, &str)> = LazyLock::new(|| {
+    (BRAIN_TESTING_URLS[rand::thread_rng().gen_range(0..BRAIN_TESTING_URLS.len())], "testnet-brain")
+});
 
 lazy_static! {
     pub static ref PUBLIC_KEY: String = get_public_key();
