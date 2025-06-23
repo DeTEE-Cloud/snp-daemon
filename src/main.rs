@@ -59,29 +59,62 @@ impl VMHandler {
         )
     }
 
-    async fn send_node_resources(&mut self) {
-        let (avail_ipv4, avail_ipv6) = self.get_available_ips();
-        let mut total_gb_available = 0;
+    // returns storage available per VM and total storage available
+    fn storage_available(&self) -> (usize, usize) {
+        let mut total_storage_available = 0_usize;
+        let mut avail_storage_mib = 0_usize;
         for volume in self.config.volumes.iter() {
             let reservation: usize = match self.res.reserved_storage.get(&volume.path) {
                 Some(reserved) => *reserved,
                 None => 0 as usize,
             };
-            let volume_gb_available = volume.max_reservation_gb - reservation;
-            if total_gb_available < volume_gb_available {
-                total_gb_available = volume_gb_available;
+            let volume_mib_available = volume.max_reservation_mib.saturating_sub(reservation);
+            total_storage_available += volume_mib_available;
+            if avail_storage_mib < volume_mib_available {
+                avail_storage_mib = volume_mib_available;
             }
         }
-        let avail_storage_gb = total_gb_available as u32;
+
+        (avail_storage_mib, total_storage_available)
+    }
+
+    /// returns Memory per vCPU and Disk per vCPU ratio
+    fn slot_ratios(&self) -> (usize, usize) {
+        let (_, total_storage_mib) = self.storage_available();
+        let available_cpus: usize =
+            self.config.max_vcpu_reservation.saturating_sub(self.res.reserved_vcpus);
+        let available_mem: usize =
+            self.config.max_mem_reservation_mib.saturating_sub(self.res.reserved_memory_mib);
+
+        let memory_per_cpu = available_mem / available_cpus;
+        let disk_per_cpu = total_storage_mib / available_cpus;
+
+        (memory_per_cpu, disk_per_cpu)
+    }
+
+    async fn send_node_resources(&mut self) {
+        let (avail_ipv4, avail_ipv6) = self.get_available_ips();
+
+        let (avail_storage_mib, total_storage_available) = self.storage_available();
+        let avail_vcpus = self.config.max_vcpu_reservation.saturating_sub(self.res.reserved_vcpus);
+        let avail_memory_mib =
+            self.config.max_mem_reservation_mib.saturating_sub(self.res.reserved_memory_mib);
+
+        // If storage is separated into multiple volumes, that limits the maxium VM size.
+        // Due to this, we have to limit the maximum amount of vCPUs and Memory per VM, based on
+        // the maximum possible disk size per VM.
+        let avail_vcpus = avail_vcpus * avail_storage_mib / total_storage_available;
+        let avail_memory_mib = avail_memory_mib * avail_storage_mib / total_storage_available;
+
         let res = snp_proto::VmNodeResources {
             node_pubkey: PUBLIC_KEY.clone(),
             avail_ports: (self.config.public_port_range.len() - self.res.reserved_ports.len())
                 as u32,
             avail_ipv4,
             avail_ipv6,
-            avail_vcpus: (self.config.max_vcpu_reservation - self.res.reserved_vcpus) as u32,
-            avail_memory_mb: (self.config.max_mem_reservation_mb - self.res.reserved_memory) as u32,
-            avail_storage_gb,
+            avail_vcpus: avail_vcpus as u32,
+            avail_memory_mib: avail_memory_mib as u32,
+            avail_storage_mib: avail_storage_mib as u32,
             max_ports_per_vm: self.config.max_ports_per_vm as u32,
         };
         debug!("sending node resources on brain: {res:?}");
@@ -89,6 +122,30 @@ impl VMHandler {
     }
 
     async fn handle_new_vm_req(&mut self, new_vm_req: snp_proto::NewVmReq) {
+        // Currently the daemon allows a deviation of 10% for newly created VMs, so that the
+        // process doesn't get interrupted by small bugs caused by human error in coding.
+        // Over time, we will probably allow deviation based on server utilization, however that
+        // needs to be implmeneted for both VM creation and VM upgrade.
+        let (memory_per_cpu, disk_per_cpu) = self.slot_ratios();
+        let vm_memory_per_cpu = new_vm_req.memory_mib / new_vm_req.vcpus;
+        let vm_disk_per_cpu = new_vm_req.disk_size_mib / new_vm_req.vcpus;
+        if !within_10_percent(memory_per_cpu, vm_memory_per_cpu as usize)
+            || !within_10_percent(disk_per_cpu, vm_disk_per_cpu as usize)
+        {
+            warn!("Refusing to create vm due to unbalanced resources: {new_vm_req:?}");
+            let _ = self
+                .sender
+                .send(
+                    snp_proto::NewVmResp {
+                        uuid: new_vm_req.uuid,
+                        error: format!("Unbalanced hardware resources."),
+                        ..Default::default()
+                    }
+                    .into(),
+                )
+                .await;
+            return;
+        };
         debug!("Processing new vm request: {new_vm_req:?}");
         let uuid = new_vm_req.uuid.clone();
         match state::VM::new(new_vm_req.into(), &self.config, &mut self.res) {
@@ -298,4 +355,10 @@ fn download_and_replace_binary() -> Result<()> {
         std::process::exit(0);
     }
     Ok(())
+}
+
+fn within_10_percent(a: usize, b: usize) -> bool {
+    let diff = a.abs_diff(b); // u32
+    let reference = a.max(b); // the larger of the two
+    diff * 10 <= reference
 }

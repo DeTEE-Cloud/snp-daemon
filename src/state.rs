@@ -19,7 +19,7 @@ pub struct Resources {
     pub existing_vms: HashSet<String>,
     // QEMU does not support MHz limiation
     pub reserved_vcpus: usize,
-    pub reserved_memory: usize,
+    pub reserved_memory_mib: usize,
     pub reserved_ports: HashSet<u16>,
     pub reserved_storage: HashMap<String, usize>,
     pub reserved_ipv4: HashSet<String>,
@@ -49,16 +49,16 @@ impl Resources {
                 let vm: VM = serde_yaml::from_str(&content)?;
                 res.existing_vms.insert(vm.uuid);
                 res.reserved_vcpus = res.reserved_vcpus.saturating_add(vm.vcpus);
-                res.reserved_memory = res.reserved_memory.saturating_add(vm.memory_mb);
+                res.reserved_memory_mib = res.reserved_memory_mib.saturating_add(vm.memory_mib);
                 for (port, _) in vm.fw_ports.iter() {
                     res.reserved_ports.insert(*port);
                 }
                 res.reserved_storage
                     .entry(vm.storage_dir.clone())
                     .and_modify(|gb| {
-                        *gb = gb.saturating_add(vm.disk_size_gb);
+                        *gb = gb.saturating_add(vm.disk_size_mib);
                     })
-                    .or_insert(vm.disk_size_gb);
+                    .or_insert(vm.disk_size_mib);
                 for nic in vm.nics {
                     for ip in nic.ips {
                         if let Ok(ip_address) = ip.address.parse::<std::net::IpAddr>() {
@@ -89,13 +89,13 @@ impl Resources {
             storage_pools.push(StoragePool {
                 path: config_vol.path.clone(),
                 // TODO: check if the storage is actualy available at that path
-                available_gb: config_vol.max_reservation_gb,
+                available_gb: config_vol.max_reservation_mib,
             });
         }
         let mut res = Resources {
             existing_vms: HashSet::new(),
             reserved_vcpus: 0,
-            reserved_memory: 0,
+            reserved_memory_mib: 0,
             reserved_ports: HashSet::new(),
             reserved_storage: HashMap::new(),
             reserved_ipv4: HashSet::new(),
@@ -112,12 +112,12 @@ impl Resources {
         let mut volumes = config.volumes.clone();
         for volume in volumes.iter_mut() {
             if let Some(reservation) = self.reserved_storage.get(&volume.path) {
-                volume.max_reservation_gb = volume.max_reservation_gb.saturating_sub(*reservation);
+                volume.max_reservation_mib = volume.max_reservation_mib.saturating_sub(*reservation);
             }
         }
-        volumes.sort_by_key(|v| v.max_reservation_gb);
+        volumes.sort_by_key(|v| v.max_reservation_mib);
         if let Some(biggest_volume) = volumes.last() {
-            if biggest_volume.max_reservation_gb >= required_gb {
+            if biggest_volume.max_reservation_mib >= required_gb {
                 return Some(biggest_volume.path.clone());
             }
         }
@@ -264,7 +264,7 @@ impl Resources {
     fn reserve_vm_resources(&mut self, vm: &VM) {
         self.existing_vms.insert(vm.uuid.clone());
         self.reserved_vcpus += vm.vcpus;
-        self.reserved_memory += vm.memory_mb;
+        self.reserved_memory_mib += vm.memory_mib;
         for nic in vm.nics.iter() {
             if let Some(vtap) = nic.if_config.vtap_name() {
                 self.reserved_if_names.insert(vtap);
@@ -286,8 +286,8 @@ impl Resources {
 
         self.reserved_storage
             .entry(vm.storage_dir.clone())
-            .and_modify(|gb| *gb = gb.saturating_add(vm.disk_size_gb))
-            .or_insert(vm.disk_size_gb);
+            .and_modify(|gb| *gb = gb.saturating_add(vm.disk_size_mib))
+            .or_insert(vm.disk_size_mib);
         let _ = self.save_to_disk();
     }
 
@@ -296,7 +296,7 @@ impl Resources {
             return;
         }
         self.reserved_vcpus = self.reserved_vcpus.saturating_sub(vm.vcpus);
-        self.reserved_memory = self.reserved_memory.saturating_sub(vm.memory_mb);
+        self.reserved_memory_mib = self.reserved_memory_mib.saturating_sub(vm.memory_mib);
         for nic in vm.nics.iter() {
             if let Some(vtap) = nic.if_config.vtap_name() {
                 self.reserved_if_names.remove(&vtap);
@@ -317,7 +317,7 @@ impl Resources {
         }
         self.reserved_storage
             .entry(vm.storage_dir.clone())
-            .and_modify(|gb| *gb = gb.saturating_sub(vm.disk_size_gb));
+            .and_modify(|gb| *gb = gb.saturating_sub(vm.disk_size_mib));
         if let Err(e) = self.save_to_disk() {
             log::error!("Could not save resources to disk: {e}");
         }
@@ -400,8 +400,8 @@ pub struct VM {
     // currently hardcoded to EPYC-v4
     // cpu_type: String,
     vcpus: usize,
-    memory_mb: usize,
-    disk_size_gb: usize,
+    memory_mib: usize,
+    disk_size_mib: usize,
     kernel_sha: String,
     dtrfs_sha: String,
     storage_dir: String,
@@ -465,9 +465,9 @@ pub struct NewVMRequest {
     extra_ports: Vec<u16>,
     public_ipv4: bool,
     public_ipv6: bool,
-    disk_size_gb: usize,
+    disk_size_mib: usize,
     vcpus: usize,
-    memory_mb: usize,
+    memory_mib: usize,
     kernel_url: String,
     kernel_sha: String,
     dtrfs_url: String,
@@ -483,9 +483,9 @@ impl From<snp_proto::NewVmReq> for NewVMRequest {
             extra_ports: req.extra_ports.iter().map(|&port| port as u16).collect(),
             public_ipv4: req.public_ipv4,
             public_ipv6: req.public_ipv6,
-            disk_size_gb: req.disk_size_gb as usize,
+            disk_size_mib: req.disk_size_mib as usize,
             vcpus: req.vcpus as usize,
-            memory_mb: req.memory_mb as usize,
+            memory_mib: req.memory_mib as usize,
             kernel_url: req.kernel_url,
             kernel_sha: req.kernel_sha,
             dtrfs_url: req.dtrfs_url,
@@ -499,8 +499,8 @@ impl From<snp_proto::NewVmReq> for NewVMRequest {
 pub struct UpdateVMReq {
     pub uuid: String,
     vcpus: usize,
-    memory_mb: usize,
-    disk_size_gb: usize,
+    memory_mib: usize,
+    disk_size_mib: usize,
     // we are not using Option<String>, as these will be passed from gRPC
     kernel_url: String,
     kernel_sha: String,
@@ -513,8 +513,8 @@ impl From<snp_proto::UpdateVmReq> for UpdateVMReq {
         Self {
             uuid: req.uuid,
             vcpus: req.vcpus as usize,
-            memory_mb: req.memory_mb as usize,
-            disk_size_gb: req.disk_size_gb as usize,
+            memory_mib: req.memory_mib as usize,
+            disk_size_mib: req.disk_size_mib as usize,
             kernel_url: req.kernel_url,
             kernel_sha: req.kernel_sha,
             dtrfs_url: req.dtrfs_url,
@@ -528,7 +528,6 @@ pub enum VMCreationErrors {
     PriceIsTooLow,
     VMAlreadyExists(VM),
     NATandIPv4Conflict,
-    TooManyCores,
     NotEnoughPorts,
     NotEnoughCPU,
     NotEnoughMemory,
@@ -536,6 +535,7 @@ pub enum VMCreationErrors {
     IPv4NotAvailable,
     IPv6NotAvailable,
     DiskTooSmall,
+    DowngradeNotSupported,
     ServerDiskError(String),
     BootFileError(String),
     HypervizorError(String),
@@ -560,16 +560,13 @@ impl VM {
         if req.extra_ports.len() > 0 && req.public_ipv4 {
             return Err(VMCreationErrors::NATandIPv4Conflict);
         }
-        if config.max_cores_per_vm < req.vcpus {
-            return Err(VMCreationErrors::TooManyCores);
-        }
         if config.max_vcpu_reservation < res.reserved_vcpus.saturating_add(req.vcpus) {
             return Err(VMCreationErrors::NotEnoughCPU);
         }
-        if config.max_mem_reservation_mb < res.reserved_memory.saturating_add(req.memory_mb) {
+        if config.max_mem_reservation_mib < res.reserved_memory_mib.saturating_add(req.memory_mib) {
             return Err(VMCreationErrors::NotEnoughMemory);
         }
-        if req.disk_size_gb < 4 {
+        if req.disk_size_mib < 4 {
             return Err(VMCreationErrors::DiskTooSmall);
         }
 
@@ -632,7 +629,7 @@ impl VM {
             }
         }
 
-        let storage_pool_path = match res.available_storage_pool(req.disk_size_gb, config) {
+        let storage_pool_path = match res.available_storage_pool(req.disk_size_mib, config) {
             Some(path) => path,
             None => return Err(VMCreationErrors::NotEnoughStorage),
         };
@@ -642,8 +639,8 @@ impl VM {
             admin_key: req.admin_key,
             nics: vm_nics,
             vcpus: req.vcpus,
-            memory_mb: req.memory_mb,
-            disk_size_gb: req.disk_size_gb,
+            memory_mib: req.memory_mib,
+            disk_size_mib: req.disk_size_mib,
             kernel_sha: req.kernel_sha,
             dtrfs_sha: req.dtrfs_sha,
             fw_ports: port_pairs,
@@ -663,8 +660,12 @@ impl VM {
         config: &Config,
         res: &mut Resources,
     ) -> Result<(), VMCreationErrors> {
-        if req.vcpus > 0 && config.max_cores_per_vm < req.vcpus {
-            return Err(VMCreationErrors::TooManyCores);
+        if req.vcpus < self.vcpus {
+            // Downgrade will be upported only after we implement deviation for VMs.
+            // (Deviation from the slot size allows management of VMs with unbalanced resources,
+            // without fully saturating a node. We are disabling downgrades to avoid complexity at
+            // this stage of the product)
+            return Err(VMCreationErrors::DowngradeNotSupported);
         }
         if req.vcpus > 0
             && config.max_vcpu_reservation
@@ -672,13 +673,13 @@ impl VM {
         {
             return Err(VMCreationErrors::NotEnoughCPU);
         }
-        if req.memory_mb > 0
-            && config.max_mem_reservation_mb
-                < res.reserved_memory.saturating_sub(self.memory_mb).saturating_add(req.memory_mb)
+        if req.memory_mib > 0
+            && config.max_mem_reservation_mib
+                < res.reserved_memory_mib.saturating_sub(self.memory_mib).saturating_add(req.memory_mib)
         {
             return Err(VMCreationErrors::NotEnoughMemory);
         }
-        if req.disk_size_gb > 0 && req.disk_size_gb < self.disk_size_gb {
+        if req.disk_size_mib > 0 && req.disk_size_mib < self.disk_size_mib {
             return Err(VMCreationErrors::DiskTooSmall);
         }
 
@@ -710,24 +711,24 @@ impl VM {
         }
 
         // Update the resources
-        res.reserved_memory = res.reserved_memory.saturating_add(req.memory_mb);
-        res.reserved_memory = res.reserved_memory.saturating_sub(self.memory_mb);
+        res.reserved_memory_mib = res.reserved_memory_mib.saturating_add(req.memory_mib);
+        res.reserved_memory_mib = res.reserved_memory_mib.saturating_sub(self.memory_mib);
         res.reserved_vcpus = res.reserved_vcpus.saturating_add(req.vcpus);
         res.reserved_vcpus = res.reserved_vcpus.saturating_sub(self.vcpus);
         res.reserved_storage.entry(self.storage_dir.clone()).and_modify(|gb| {
-            *gb = gb.saturating_add(req.disk_size_gb);
-            *gb = gb.saturating_sub(self.disk_size_gb);
+            *gb = gb.saturating_add(req.disk_size_mib);
+            *gb = gb.saturating_sub(self.disk_size_mib);
         });
         let _ = res.save_to_disk();
 
-        if req.memory_mb != 0 {
-            self.memory_mb = req.memory_mb;
+        if req.memory_mib != 0 {
+            self.memory_mib = req.memory_mib;
         }
         if req.vcpus != 0 {
             self.vcpus = req.vcpus;
         }
-        if req.disk_size_gb != 0 {
-            self.disk_size_gb = req.disk_size_gb;
+        if req.disk_size_mib != 0 {
+            self.disk_size_mib = req.disk_size_mib;
         }
 
         if let Err(e) = systemctl_stop_and_disable(&self.uuid) {
@@ -854,9 +855,9 @@ impl VM {
         vars += "\n";
         vars += &format!(r#"export VCPUS="{}""#, self.vcpus);
         vars += "\n";
-        vars += &format!(r#"export MEMORY="{}M""#, (self.memory_mb / 2 * 2));
+        vars += &format!(r#"export MEMORY="{}M""#, (self.memory_mib / 2 * 2));
         vars += "\n";
-        vars += &format!(r#"export MAX_MEMORY="{}M""#, (self.memory_mb / 2 * 2) + 256);
+        vars += &format!(r#"export MAX_MEMORY="{}M""#, (self.memory_mib / 2 * 2) + 256);
         vars += "\n";
         vars += &format!(r#"export DISK="{}""#, self.disk_path());
         vars += "\n";
@@ -925,7 +926,7 @@ impl VM {
             .arg("-f")
             .arg("qcow2")
             .arg(self.disk_path())
-            .arg(self.disk_size_gb.to_string() + "G")
+            .arg(self.disk_size_mib.to_string() + "M")
             .output()?;
         if !result.status.success() {
             return Err(anyhow!(
@@ -943,7 +944,7 @@ impl VM {
         let result = Command::new("qemu-img")
             .arg("resize")
             .arg(self.disk_path())
-            .arg(self.disk_size_gb.to_string() + "G")
+            .arg(self.disk_size_mib.to_string() + "M")
             .output()?;
         if !result.status.success() {
             return Err(anyhow!(

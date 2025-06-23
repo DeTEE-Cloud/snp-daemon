@@ -10,7 +10,7 @@ use std::{
 #[derive(Deserialize, Debug, Clone)]
 pub struct Volume {
     pub path: String,
-    pub max_reservation_gb: usize,
+    pub max_reservation_mib: usize,
 }
 
 #[derive(Deserialize, Debug)]
@@ -48,9 +48,8 @@ pub enum InterfaceType {
 pub struct Config {
     pub owner_wallet: String,
     pub network: String,
-    pub max_cores_per_vm: usize,
     pub max_vcpu_reservation: usize,
-    pub max_mem_reservation_mb: usize,
+    pub max_mem_reservation_mib: usize,
     pub network_interfaces: Vec<Interface>,
     pub volumes: Vec<Volume>,
     #[serde(with = "range_format")]
