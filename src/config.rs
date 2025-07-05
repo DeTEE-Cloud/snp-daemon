@@ -7,12 +7,6 @@ use std::{
     ops::Range,
 };
 
-#[derive(Deserialize, Debug, Clone)]
-pub struct Volume {
-    pub path: String,
-    pub max_reservation_mib: usize,
-}
-
 #[derive(Deserialize, Debug)]
 pub struct IPv4Range {
     pub first_ip: Ipv4Addr,
@@ -45,18 +39,24 @@ pub enum InterfaceType {
 }
 
 #[derive(Deserialize, Debug)]
+pub struct Offer {
+    // price per unit per minute
+    pub price: u64,
+    pub max_vcpu_reservation: usize,
+    pub max_mem_reservation_mib: usize,
+    pub storage_path: String,
+    pub max_storage_mib: usize,
+}
+
+#[derive(Deserialize, Debug)]
 pub struct Config {
     pub owner_wallet: String,
     pub network: String,
-    pub max_vcpu_reservation: usize,
-    pub max_mem_reservation_mib: usize,
     pub network_interfaces: Vec<Interface>,
-    pub volumes: Vec<Volume>,
+    pub offers: Vec<Offer>,
     #[serde(with = "range_format")]
     pub public_port_range: Range<u16>,
     pub max_ports_per_vm: u16,
-    // price per unit per minute
-    pub price: u64,
 }
 
 mod range_format {
@@ -82,6 +82,13 @@ impl Config {
     pub fn load_from_disk(path: &str) -> Result<Self> {
         let content = std::fs::read_to_string(path)?;
         let config: Config = serde_yaml::from_str(&content)?;
+        let offers_path_set: std::collections::HashSet<String> =
+            config.offers.iter().map(|offer| offer.storage_path.clone()).collect();
+        if offers_path_set.len() != config.offers.len() {
+            return Err(anyhow::anyhow!(
+                "Each offer must have a unique folder for saving VM disk files."
+            ));
+        }
         for nic in &config.network_interfaces {
             for range in &nic.ipv4_ranges {
                 let ipv4_netmask = range.netmask.parse::<u8>()?;

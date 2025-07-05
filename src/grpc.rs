@@ -50,7 +50,6 @@ pub async fn register_node(config: &crate::config::Config) -> Result<Vec<DeleteV
         country: ip_info.country,
         region: ip_info.region,
         city: ip_info.city,
-        price: config.price,
     };
 
     let pubkey = PUBLIC_KEY.clone();
