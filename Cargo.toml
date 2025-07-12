@@ -27,7 +27,7 @@ bs58 = "0.5.1"
 chrono = "0.4.39"
 
 # TODO: switch this back to main after the upgrade
-detee-shared = { git = "ssh://git@gitea.detee.cloud/testnet/proto", branch = "offers" }
+detee-shared = { git = "ssh://git@gitea.detee.cloud/testnet/proto", branch = "remove_uuid" }
 # detee-shared = { path = "../detee-shared" }
 
 [build-dependencies]

@@ -52,22 +52,22 @@ impl VMHandler {
 
     async fn handle_new_vm_req(&mut self, new_vm_req: snp_proto::NewVmReq) {
         debug!("Processing new vm request: {new_vm_req:?}");
-        let uuid = new_vm_req.uuid.clone();
+        let vm_id = new_vm_req.vm_id.clone();
         match self.state.new_vm(new_vm_req.into()) {
             Ok(vm) => match vm.start() {
                 Ok(_) => {
-                    info!("Succesfully started VM {uuid}");
+                    info!("Succesfully started VM {vm_id}");
                     let vm: snp_proto::NewVmResp = vm.into();
                     let _ = self.sender.send(vm.into()).await;
                     self.send_node_resources().await;
                 }
                 Err(e) => {
-                    log::error!("Could not start VM {uuid}: {e:?}");
+                    log::error!("Could not start VM {vm_id}: {e:?}");
                     let _ = self
                         .sender
                         .send(
                             snp_proto::NewVmResp {
-                                uuid,
+                                vm_id,
                                 error: "This node has an internal error. Choose another node."
                                     .to_string(),
                                 ..Default::default()
@@ -81,18 +81,18 @@ impl VMHandler {
                 crate::state::VMCreationErrors::VMAlreadyExists(vm) => {
                     log::info!(
                         "Got NewVmReq for VM {}, that already exist. Will send NewVmResp.",
-                        vm.uuid
+                        vm.vm_id
                     );
                     let vm: snp_proto::NewVmResp = vm.into();
                     let _ = self.sender.send(vm.into()).await;
                 }
                 _ => {
-                    warn!("Refusing to service vm {uuid} due to error: {e:?}");
+                    warn!("Refusing to service vm {vm_id} due to error: {e:?}");
                     let _ = self
                         .sender
                         .send(
                             snp_proto::NewVmResp {
-                                uuid,
+                                vm_id,
                                 error: format!("{e:?}"),
                                 ..Default::default()
                             }
@@ -106,7 +106,7 @@ impl VMHandler {
 
     async fn handle_update_vm_req(&mut self, update_vm_req: snp_proto::UpdateVmReq) -> Result<()> {
         debug!("Processing update vm request: {update_vm_req:?}");
-        let vm_id = update_vm_req.uuid.clone();
+        let vm_id = update_vm_req.vm_id.clone();
         let content = std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
         let mut vm: state::VM = serde_yaml::from_str(&content)?;
         match vm.update(update_vm_req.into(), &mut self.state) {
@@ -122,7 +122,7 @@ impl VMHandler {
                     .sender
                     .send(
                         snp_proto::UpdateVmResp {
-                            uuid: vm_id,
+                            vm_id: vm_id,
                             error: format!("{e:?}"),
                             ..Default::default()
                         }
@@ -135,7 +135,7 @@ impl VMHandler {
     }
 
     fn handle_delete_vm(&mut self, delete_vm_req: snp_proto::DeleteVmReq) -> Result<()> {
-        let vm_id = delete_vm_req.uuid;
+        let vm_id = delete_vm_req.vm_id;
         let content = std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")?;
         let vm: state::VM = serde_yaml::from_str(&content)?;
         vm.delete(&mut self.state.res)?;
@@ -156,9 +156,9 @@ impl VMHandler {
                     }
                 }
                 Some(snp_proto::brain_vm_message::Msg::DeleteVm(delete_vm_req)) => {
-                    let uuid = delete_vm_req.uuid.clone();
+                    let vm_id = delete_vm_req.vm_id.clone();
                     if let Err(e) = self.handle_delete_vm(delete_vm_req) {
-                        log::error!("Could not delete vm {uuid}: {e:?}");
+                        log::error!("Could not delete vm {vm_id}: {e:?}");
                     } else {
                         self.send_node_resources().await;
                     }
@@ -170,25 +170,25 @@ impl VMHandler {
 
     fn clear_deleted_contracts(&mut self, deleted_vms: Vec<snp_proto::DeleteVmReq>) {
         for deleted_vm in deleted_vms {
-            let uuid = deleted_vm.uuid;
-            let content = match std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &uuid + ".yaml")
+            let vm_id = deleted_vm.vm_id;
+            let content = match std::fs::read_to_string(VM_CONFIG_DIR.to_string() + &vm_id + ".yaml")
             {
                 Ok(content) => content,
                 Err(e) => {
-                    log::debug!("Could not find VM config for {uuid}. Maybe it already got deleted? Error: {e:?}");
+                    log::debug!("Could not find VM config for {vm_id}. Maybe it already got deleted? Error: {e:?}");
                     continue;
                 }
             };
             let vm: crate::state::VM = match serde_yaml::from_str(&content) {
                 Ok(vm) => vm,
                 Err(e) => {
-                    log::error!("VM config corrupted for {uuid}. Cannot delete VM: {e:?}");
+                    log::error!("VM config corrupted for {vm_id}. Cannot delete VM: {e:?}");
                     continue;
                 }
             };
             match vm.delete(&mut self.state.res) {
-                Ok(()) => info!("Successfully deleted VM {uuid}"),
-                Err(e) => log::error!("Deletion failed for VM {uuid}: {e:?}"),
+                Ok(()) => info!("Successfully deleted VM {vm_id}"),
+                Err(e) => log::error!("Deletion failed for VM {vm_id}: {e:?}"),
             }
         }
     }
