@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Unlicense
 
 OVMF_PATH="/var/lib/detee/boot/0346619257269b9a61ee003e197d521b8e2283483070d163a34940d6a1d40d76";
 

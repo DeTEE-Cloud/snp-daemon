@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Unlicense
 
 use crate::{config::Config, global::*, grpc::snp_proto};
 use anyhow::{anyhow, Result};

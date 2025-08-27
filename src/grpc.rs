@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Unlicense
 
 use crate::{global::*, snp_proto::VmDaemonMessage};
 use anyhow::Result;

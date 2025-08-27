@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Unlicense
+
 owner_wallet: "x52w7jARC5erhWWK65VZmjdGXzBK6ZDgfv1A283d8XK"
 network: "staging"
 network_interfaces:
